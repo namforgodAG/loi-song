@@ -15,22 +15,32 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('BundledAudioTtsEngine ánh xạ chính xác đoạn văn sang file audio offline', () {
-    final engine = BundledAudioTtsEngine(bookId: 'b1');
+  test('BundledAudioTtsEngine ưu tiên manifest theo giọng nữ Miền Nam Thục Đoan', () {
+    expect(VieNeuSouthernVoices.defaultVoiceId, 'Thục Đoan');
+    expect(VieNeuSouthernVoices.slugForVoice('Thục Đoan'), 'thuc_doan');
+    expect(VieNeuSouthernVoices.slugForVoice('Thùy Dung'), 'thuy_dung');
+
+    final engine = BundledAudioTtsEngine(bookId: 'b1', voiceId: 'Thục Đoan');
+    expect(engine.manifestCandidates(), [
+      'assets/audio/b1/thuc_doan/manifest.json',
+      'assets/audio/b1/manifest.json',
+    ]);
     engine.loadManifestFromJson(
       jsonEncode({
         'book_id': 'b1',
-        'voice': 'Thùy Dung',
+        'voice': 'Thục Đoan',
         'segments': {
-          'Bình an thật đến từ Chúa.': 'assets/audio/b1/seg_001.wav',
+          'Bình an thật đến từ Chúa.': 'assets/audio/b1/thuc_doan/seg_001.wav',
         },
       }),
+      manifestPath: 'assets/audio/b1/thuc_doan/manifest.json',
     );
 
     expect(engine.hasBundledAudio, isTrue);
+    expect(engine.loadedVoice, 'Thục Đoan');
     expect(
       engine.assetPathForText('Bình an thật  đến từ Chúa.'),
-      'assets/audio/b1/seg_001.wav',
+      'assets/audio/b1/thuc_doan/seg_001.wav',
     );
     expect(engine.assetPathForText('Đoạn chưa có audio'), isNull);
   });
@@ -48,7 +58,7 @@ void main() {
 
     final engine = NeuTtsEngine(
       serverUrl: 'https://tts.hoithanh.vn/',
-      voiceId: 'Thùy Dung',
+      voiceId: 'Thục Đoan',
       httpClient: mockClient,
     );
 
@@ -58,29 +68,29 @@ void main() {
     expect(bytes1, [1, 2, 3, 4]);
     expect(bytes2, [1, 2, 3, 4]);
     expect(callCount, 1);
-    expect(lastPayload?['voice'], 'Thùy Dung');
+    expect(lastPayload?['voice'], 'Thục Đoan');
     expect(lastPayload?['model'], 'vieneu-tts-v3-turbo');
 
     await engine.dispose();
   });
 
-  test('TtsSettingsStore mặc định nhúng sẵn không server và lưu cấu hình', () async {
+  test('TtsSettingsStore mặc định nhúng sẵn Thục Đoan không server và lưu cấu hình', () async {
     final store = TtsSettingsStore();
     await store.initialize();
 
     expect(store.provider, TtsProviderType.bundledOffline);
-    expect(store.voiceId, 'Thùy Dung');
+    expect(store.voiceId, 'Thục Đoan');
 
     await store.update(
       provider: TtsProviderType.neuTts,
-      voiceId: 'Thái Sơn',
+      voiceId: 'Thùy Dung',
       serverUrl: 'https://tts.hoithanh.vn',
     );
 
     final reloaded = TtsSettingsStore();
     await reloaded.initialize();
     expect(reloaded.provider, TtsProviderType.neuTts);
-    expect(reloaded.voiceId, 'Thái Sơn');
+    expect(reloaded.voiceId, 'Thùy Dung');
     expect(reloaded.serverUrl, 'https://tts.hoithanh.vn');
 
     store.dispose();

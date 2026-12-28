@@ -69,8 +69,10 @@ class BookImporter {
     required BookImportSource source,
     String? overrideTitle,
     String? overrideAuthor,
+    Uint8List? overrideCoverBytes,
   }) {
-    final format = BookFileFormat.fromFileName(fileName);
+    final format =
+        BookFileFormat.fromFileName(fileName) ?? _detectFormatFromBytes(bytes);
     if (format == null) {
       throw FormatException(
         'Định dạng file chưa được hỗ trợ: $fileName. '
@@ -104,10 +106,12 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes ?? doc.coverImageBytes,
           sampleParagraphs: firstParagraphs.isNotEmpty
               ? firstParagraphs
               : ['Sách EPUB "${doc.title}" đã sẵn sàng để đọc.'],
           epubBytes: bytes,
+          originalBytes: bytes,
           formatLabel: format.label,
           sourceLabel: source.label,
         );
@@ -126,6 +130,12 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes,
+          originalBytes: bytes,
+          originalHtml: _wrapPlainTextAsHtml(
+            title: _pick(overrideTitle, null, fallbackTitle),
+            text: text,
+          ),
           sampleParagraphs: paras.isNotEmpty
               ? paras
               : ['Không tìm thấy nội dung văn bản trong tệp này.'],
@@ -149,6 +159,12 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes,
+          originalBytes: bytes,
+          originalHtml: _markdownToHtml(
+            title: _pick(overrideTitle, heading, fallbackTitle),
+            raw: raw,
+          ),
           sampleParagraphs: paras.isNotEmpty
               ? paras
               : ['Không tìm thấy nội dung văn bản trong tệp Markdown này.'],
@@ -157,7 +173,8 @@ class BookImporter {
         );
 
       case BookFileFormat.docx:
-        final paras = _parseDocxParagraphs(bytes);
+        final docxResult = _parseDocxRich(bytes);
+        final paras = docxResult.$1;
         return Book(
           id: nowId,
           title: _pick(overrideTitle, null, fallbackTitle),
@@ -169,6 +186,9 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes,
+          originalBytes: bytes,
+          originalHtml: docxResult.$2,
           sampleParagraphs: paras.isNotEmpty
               ? paras
               : ['Không đọc được đoạn văn bản nào trong tài liệu DOCX.'],
@@ -190,6 +210,9 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes,
+          originalBytes: bytes,
+          originalHtml: raw,
           sampleParagraphs: paras.isNotEmpty
               ? paras
               : ['Không tìm thấy nội dung văn bản trong tệp HTML này.'],
@@ -210,6 +233,8 @@ class BookImporter {
           progress: 0.0,
           coverStartColor: colors.$1,
           coverEndColor: colors.$2,
+          coverImageBytes: overrideCoverBytes,
+          originalBytes: bytes,
           sampleParagraphs: [
             'Đã nhập thành công tệp PDF “$fallbackTitle” ($sizeKb KB) từ ${source.label}.',
             'Lưu ý: Để đọc PDF hiển thị trang nguyên bản trên Android/iOS, bạn có thể gắn thêm gói `pdfrx` hoặc `syncfusion_flutter_pdfviewer` ở bước phát hành.',
@@ -226,6 +251,7 @@ class BookImporter {
     required String category,
     String? overrideTitle,
     String? overrideAuthor,
+    Uint8List? overrideCoverBytes,
   }) async {
     final trimmed = url.trim();
     final uri = Uri.tryParse(trimmed);
@@ -248,10 +274,34 @@ class BookImporter {
       }
 
       final bytes = await consolidateHttpClientResponseBytes(response);
-      final fileName = uri.pathSegments.isNotEmpty
+      String fileName = uri.pathSegments.isNotEmpty
           ? uri.pathSegments.last
           : 'sach_tu_url.txt';
-      final normalizedName = BookFileFormat.fromFileName(fileName) != null
+      try {
+        fileName = Uri.decodeComponent(fileName);
+      } catch (_) {}
+
+      final disposition = response.headers.value('content-disposition');
+      if (disposition != null) {
+        final match = RegExp(
+          r'filename\*?=(?:UTF-8' + "''" + r')?"?([^";]+)"?',
+          caseSensitive: false,
+        ).firstMatch(disposition);
+        if (match != null) {
+          final dispName = match.group(1)?.trim();
+          if (dispName != null && dispName.isNotEmpty) {
+            try {
+              fileName = Uri.decodeComponent(dispName);
+            } catch (_) {
+              fileName = dispName;
+            }
+          }
+        }
+      }
+
+      final normalizedName =
+          (BookFileFormat.fromFileName(fileName) != null ||
+              _detectFormatFromBytes(bytes) != null)
           ? fileName
           : '$fileName.txt';
 
@@ -262,51 +312,479 @@ class BookImporter {
         source: BookImportSource.url,
         overrideTitle: overrideTitle,
         overrideAuthor: overrideAuthor,
+        overrideCoverBytes: overrideCoverBytes,
       );
     } finally {
       client.close(force: true);
     }
   }
 
-  static List<String> _parseDocxParagraphs(Uint8List bytes) {
+  /// Đoán định dạng từ nội dung nhị phân khi tên file thiếu hoặc lạ (thường gặp trên Android).
+  static BookFileFormat? _detectFormatFromBytes(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x25 && // %
+        bytes[1] == 0x50 && // P
+        bytes[2] == 0x44 && // D
+        bytes[3] == 0x46) { // F
+      return BookFileFormat.pdf;
+    }
+
+    // ZIP signature: PK\x03\x04 or PK\x05\x06 or PK\x07\x08
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07)) {
+      try {
+        final archive = ZipDecoder().decodeBytes(bytes);
+        final names = archive.files
+            .map((f) => f.name.replaceAll('\\', '/').toLowerCase())
+            .toList();
+        if (names.any((n) => n == 'meta-inf/container.xml' || n.endsWith('.opf'))) {
+          return BookFileFormat.epub;
+        }
+        if (names.any((n) => n == 'word/document.xml')) {
+          return BookFileFormat.docx;
+        }
+      } catch (_) {}
+    }
+
+    // Kiểm tra HTML đơn giản ở đầu file
+    final sampleLen = bytes.length > 512 ? 512 : bytes.length;
+    final head = utf8.decode(bytes.sublist(0, sampleLen), allowMalformed: true)
+        .replaceFirst('\uFEFF', '')
+        .trimLeft()
+        .toLowerCase();
+    if (head.startsWith('<!doctype html') || head.startsWith('<html')) {
+      return BookFileFormat.html;
+    }
+
+    return null;
+  }
+
+  static String _escapeHtml(String s) {
+    return s
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+  }
+
+  static String _wrapPlainTextAsHtml({
+    required String title,
+    required String text,
+  }) {
+    final paras = text
+        .split(RegExp(r'\r?\n\s*\r?\n'))
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty)
+        .map((p) => '<p>${_escapeHtml(p).replaceAll('\n', '<br/>')}</p>')
+        .join('\n');
+    return '''<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>${_escapeHtml(title)}</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; line-height: 1.72; padding: 16px 22px; color: #1C1B18; background: #FAF9F6; }
+  h1 { font-size: 1.45em; margin-bottom: 0.7em; }
+  p { margin: 0 0 1em 0; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>${_escapeHtml(title)}</h1>
+$paras
+</body>
+</html>''';
+  }
+
+  static String _markdownToHtml({required String title, required String raw}) {
+    final lines = raw.replaceFirst('\uFEFF', '').split(RegExp(r'\r?\n'));
+    final body = StringBuffer();
+    bool inCode = false;
+    bool inList = false;
+
+    String formatInline(String text) {
+      var out = _escapeHtml(text);
+      out = out.replaceAllMapped(
+        RegExp(r'!\[([^\]]*)\]\(([^)]+)\)'),
+        (m) => '<img src="${m.group(2)}" alt="${m.group(1)}" style="max-width:100%;border-radius:8px;"/>',
+      );
+      out = out.replaceAllMapped(
+        RegExp(r'\[([^\]]+)\]\(([^)]+)\)'),
+        (m) => '<a href="${m.group(2)}">${m.group(1)}</a>',
+      );
+      out = out.replaceAllMapped(
+        RegExp(r'\*\*(.+?)\*\*'),
+        (m) => '<strong>${m.group(1)}</strong>',
+      );
+      out = out.replaceAllMapped(
+        RegExp(r'\*(.+?)\*'),
+        (m) => '<em>${m.group(1)}</em>',
+      );
+      out = out.replaceAllMapped(
+        RegExp(r'`([^`]+)`'),
+        (m) => '<code>${m.group(1)}</code>',
+      );
+      return out;
+    }
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('```')) {
+        if (inList) {
+          body.writeln('</ul>');
+          inList = false;
+        }
+        body.writeln(inCode ? '</code></pre>' : '<pre><code>');
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) {
+        body.writeln(_escapeHtml(line));
+        continue;
+      }
+      if (trimmed.isEmpty) {
+        if (inList) {
+          body.writeln('</ul>');
+          inList = false;
+        }
+        continue;
+      }
+      if (RegExp(r'^---+$').hasMatch(trimmed)) {
+        body.writeln('<hr/>');
+        continue;
+      }
+      final headingMatch = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
+      if (headingMatch != null) {
+        if (inList) {
+          body.writeln('</ul>');
+          inList = false;
+        }
+        final level = headingMatch.group(1)!.length;
+        body.writeln('<h$level>${formatInline(headingMatch.group(2)!)}</h$level>');
+        continue;
+      }
+      if (trimmed.startsWith('> ')) {
+        if (inList) {
+          body.writeln('</ul>');
+          inList = false;
+        }
+        body.writeln('<blockquote>${formatInline(trimmed.substring(2))}</blockquote>');
+        continue;
+      }
+      if (RegExp(r'^[-*]\s+').hasMatch(trimmed)) {
+        if (!inList) {
+          body.writeln('<ul>');
+          inList = true;
+        }
+        body.writeln('<li>${formatInline(trimmed.replaceFirst(RegExp(r'^[-*]\s+'), ''))}</li>');
+        continue;
+      }
+      if (inList) {
+        body.writeln('</ul>');
+        inList = false;
+      }
+      body.writeln('<p>${formatInline(trimmed)}</p>');
+    }
+    if (inList) body.writeln('</ul>');
+    if (inCode) body.writeln('</code></pre>');
+
+    return '''<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>${_escapeHtml(title)}</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; line-height: 1.72; padding: 16px 22px; color: #1C1B18; background: #FAF9F6; }
+  h1,h2,h3,h4 { line-height: 1.3; margin: 1.1em 0 0.45em; }
+  blockquote { margin: 1em 0; padding: 10px 14px; border-left: 3px solid #B48A4A; background: #F3F1EC; font-style: italic; }
+  pre { background: #EFECE6; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.9em; }
+  code { background: #EFECE6; padding: 2px 5px; border-radius: 4px; font-size: 0.9em; }
+  img { max-width: 100%; height: auto; border-radius: 8px; }
+</style>
+</head>
+<body>
+${body.toString()}
+</body>
+</html>''';
+  }
+
+  /// Đọc file DOCX giữ nguyên cấu trúc đoạn, heading, đậm/nghiêng/gạch chân,
+  /// màu chữ, căn lề, bảng biểu và hình ảnh nhúng (`word/media/*`).
+  static (List<String>, String) _parseDocxRich(Uint8List bytes) {
     final archive = ZipDecoder().decodeBytes(bytes);
-    final docFile = archive.files.firstWhere(
-      (f) => f.name.replaceAll('\\', '/').toLowerCase() == 'word/document.xml',
-      orElse: () => throw const FormatException(
+    ArchiveFile? findZip(String target) {
+      final norm = target.replaceAll('\\', '/').toLowerCase();
+      for (final f in archive.files) {
+        if (f.name.replaceAll('\\', '/').toLowerCase() == norm) return f;
+      }
+      return null;
+    }
+
+    final docFile = findZip('word/document.xml');
+    if (docFile == null) {
+      throw const FormatException(
         'Tệp DOCX không hợp lệ (thiếu word/document.xml).',
-      ),
-    );
-    final xmlDoc = XmlDocument.parse(utf8.decode(docFile.content, allowMalformed: true));
-    final paragraphs = <String>[];
-    for (final p in xmlDoc.findAllElements('w:p')) {
-      final text = p
-          .findAllElements('w:t')
-          .map((t) => t.innerText)
-          .join()
-          .trim();
-      if (text.isNotEmpty) {
-        paragraphs.add(text);
+      );
+    }
+
+    // Map rId -> data URI ảnh nhúng
+    final mediaByRelId = <String, String>{};
+    final relsFile = findZip('word/_rels/document.xml.rels');
+    if (relsFile != null) {
+      try {
+        final relsDoc = XmlDocument.parse(
+          _decodeUtf8Safe(Uint8List.fromList(relsFile.content)),
+        );
+        for (final rel in relsDoc.descendants.whereType<XmlElement>()) {
+          if (rel.name.local.toLowerCase() != 'relationship') continue;
+          final id = rel.getAttribute('Id');
+          final target = rel.getAttribute('Target');
+          if (id == null || target == null) continue;
+          final clean = target.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
+          final mediaPath = clean.startsWith('word/') ? clean : 'word/$clean';
+          final mediaFile = findZip(mediaPath);
+          if (mediaFile != null && mediaFile.content.isNotEmpty) {
+            final lower = mediaPath.toLowerCase();
+            final mime = lower.endsWith('.png')
+                ? 'image/png'
+                : lower.endsWith('.gif')
+                ? 'image/gif'
+                : lower.endsWith('.webp')
+                ? 'image/webp'
+                : 'image/jpeg';
+            mediaByRelId[id] =
+                'data:$mime;base64,${base64Encode(mediaFile.content)}';
+          }
+        }
+      } catch (_) {}
+    }
+
+    final xmlString = _decodeUtf8Safe(Uint8List.fromList(docFile.content));
+    final xmlDoc = XmlDocument.parse(xmlString);
+    final plainParagraphs = <String>[];
+    final htmlBody = StringBuffer();
+
+    String renderParagraph(XmlElement p) {
+      final pPr = p.childElements
+          .where((e) => e.name.local.toLowerCase() == 'ppr')
+          .firstOrNull;
+      String tag = 'p';
+      String alignCss = '';
+      if (pPr != null) {
+        final styleEl = pPr.childElements
+            .where((e) => e.name.local.toLowerCase() == 'pstyle')
+            .firstOrNull;
+        final styleVal = (styleEl?.attributes
+                .where((a) => a.name.local.toLowerCase() == 'val')
+                .firstOrNull
+                ?.value ??
+            '')
+            .toLowerCase();
+        if (styleVal.startsWith('heading1') || styleVal == 'title') {
+          tag = 'h1';
+        } else if (styleVal.startsWith('heading2')) {
+          tag = 'h2';
+        } else if (styleVal.startsWith('heading3')) {
+          tag = 'h3';
+        }
+        final jc = pPr.childElements
+            .where((e) => e.name.local.toLowerCase() == 'jc')
+            .firstOrNull;
+        final jcVal = jc?.attributes
+            .where((a) => a.name.local.toLowerCase() == 'val')
+            .firstOrNull
+            ?.value;
+        if (jcVal == 'center' || jcVal == 'right' || jcVal == 'justify') {
+          alignCss = 'text-align:$jcVal;';
+        }
+      }
+
+      final plainBuf = StringBuffer();
+      final richBuf = StringBuffer();
+
+      for (final child in p.children.whereType<XmlElement>()) {
+        final local = child.name.local.toLowerCase();
+        if (local == 'r') {
+          final rPr = child.childElements
+              .where((e) => e.name.local.toLowerCase() == 'rpr')
+              .firstOrNull;
+          final styles = <String>[];
+          bool bold = false;
+          bool italic = false;
+          bool underline = false;
+          if (rPr != null) {
+            for (final pr in rPr.childElements) {
+              final pn = pr.name.local.toLowerCase();
+              if (pn == 'b') bold = true;
+              if (pn == 'i') italic = true;
+              if (pn == 'u') underline = true;
+              if (pn == 'color') {
+                final hex = pr.attributes
+                    .where((a) => a.name.local.toLowerCase() == 'val')
+                    .firstOrNull
+                    ?.value;
+                if (hex != null &&
+                    RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(hex)) {
+                  styles.add('color:#$hex');
+                }
+              }
+            }
+          }
+          if (bold) styles.add('font-weight:700');
+          if (italic) styles.add('font-style:italic');
+          if (underline) styles.add('text-decoration:underline');
+
+          final runBuf = StringBuffer();
+          for (final rn in child.descendants.whereType<XmlElement>()) {
+            final rl = rn.name.local.toLowerCase();
+            if (rl == 't') {
+              plainBuf.write(rn.innerText);
+              runBuf.write(_escapeHtml(rn.innerText));
+            } else if (rl == 'tab') {
+              plainBuf.write(' ');
+              runBuf.write('&emsp;');
+            } else if (rl == 'br' || rl == 'cr') {
+              plainBuf.write('\n');
+              runBuf.write('<br/>');
+            } else if (rl == 'blip') {
+              final rEmbed = rn.attributes
+                  .where((a) => a.name.local.toLowerCase() == 'embed')
+                  .firstOrNull
+                  ?.value;
+              if (rEmbed != null && mediaByRelId.containsKey(rEmbed)) {
+                runBuf.write(
+                  '<img src="${mediaByRelId[rEmbed]}" style="max-width:100%;height:auto;margin:8px 0;"/>',
+                );
+              }
+            }
+          }
+          if (runBuf.isNotEmpty) {
+            richBuf.write(
+              styles.isEmpty
+                  ? runBuf.toString()
+                  : '<span style="${styles.join(';')}">${runBuf.toString()}</span>',
+            );
+          }
+        }
+      }
+
+      final plainText = plainBuf.toString().trim();
+      if (plainText.isNotEmpty) {
+        plainParagraphs.add(plainText);
+      }
+      if (richBuf.isEmpty) return '';
+      final styleAttr = alignCss.isNotEmpty ? ' style="$alignCss"' : '';
+      return '<$tag$styleAttr>${richBuf.toString()}</$tag>';
+    }
+
+    final bodyEl = xmlDoc.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local.toLowerCase() == 'body')
+        .firstOrNull;
+    final container = bodyEl ?? xmlDoc.rootElement;
+    for (final child in container.childElements) {
+      final local = child.name.local.toLowerCase();
+      if (local == 'p') {
+        final html = renderParagraph(child);
+        if (html.isNotEmpty) htmlBody.writeln(html);
+      } else if (local == 'tbl') {
+        htmlBody.writeln('<table style="border-collapse:collapse;width:100%;margin:12px 0;">');
+        for (final tr in child.childElements
+            .where((e) => e.name.local.toLowerCase() == 'tr')) {
+          htmlBody.writeln('<tr>');
+          for (final tc in tr.childElements
+              .where((e) => e.name.local.toLowerCase() == 'tc')) {
+            htmlBody.write('<td style="border:1px solid #d5cfc3;padding:6px 8px;vertical-align:top;">');
+            for (final p in tc.childElements
+                .where((e) => e.name.local.toLowerCase() == 'p')) {
+              htmlBody.write(renderParagraph(p));
+            }
+            htmlBody.writeln('</td>');
+          }
+          htmlBody.writeln('</tr>');
+        }
+        htmlBody.writeln('</table>');
       }
     }
-    return paragraphs;
+
+    final fullHtml = '''<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; line-height: 1.65; padding: 16px 20px; color: #1C1B18; background: #FFFFFF; }
+  h1,h2,h3 { line-height: 1.3; margin: 0.9em 0 0.4em; }
+  p { margin: 0 0 0.7em; }
+  img { max-width: 100%; height: auto; }
+</style>
+</head>
+<body>
+${htmlBody.toString()}
+</body>
+</html>''';
+
+    return (plainParagraphs, fullHtml);
   }
 
   static List<String> _parseHtmlParagraphs(String rawHtml) {
     final withoutScripts = rawHtml
         .replaceAll(RegExp(r'<script[\s\S]*?</script>', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), ' ');
+        .replaceAll(RegExp(r'<style[\s\S]*?</style>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), ' ');
     final withBreaks = withoutScripts.replaceAll(
-      RegExp(r'</(p|div|h1|h2|h3|h4|li|blockquote|br)>|<br\s*/?>', caseSensitive: false),
+      RegExp(
+        r'</(p|div|section|article|h1|h2|h3|h4|h5|h6|li|blockquote|tr|br)>|<br\s*/?>',
+        caseSensitive: false,
+      ),
       '\n',
     );
-    final stripped = withBreaks
-        .replaceAll(RegExp(r'<[^>]+>'), ' ')
-        .replaceAll('&nbsp;', ' ')
-        .replaceAll('&amp;', '&')
-        .replaceAll('&lt;', '<')
-        .replaceAll('&gt;', '>')
-        .replaceAll('&quot;', '"');
+    final stripped = _decodeHtmlEntities(
+      withBreaks.replaceAll(RegExp(r'<[^>]+>'), ' '),
+    );
     return _splitParagraphs(stripped);
+  }
+
+  static String _decodeHtmlEntities(String input) {
+    const named = {
+      'nbsp': ' ',
+      'amp': '&',
+      'lt': '<',
+      'gt': '>',
+      'quot': '"',
+      'apos': "'",
+      'mdash': '—',
+      'ndash': '–',
+      'ldquo': '“',
+      'rdquo': '”',
+      'lsquo': '‘',
+      'rsquo': '’',
+      'hellip': '…',
+      'copy': '©',
+      'reg': '®',
+      'trade': '™',
+    };
+
+    return input.replaceAllMapped(
+      RegExp(r'&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);'),
+      (match) {
+        final token = match.group(1)!;
+        if (token.startsWith('#x') || token.startsWith('#X')) {
+          final code = int.tryParse(token.substring(2), radix: 16);
+          if (code != null) return String.fromCharCode(code);
+        } else if (token.startsWith('#')) {
+          final code = int.tryParse(token.substring(1));
+          if (code != null) return String.fromCharCode(code);
+        } else {
+          final mapped = named[token.toLowerCase()];
+          if (mapped != null) return mapped;
+        }
+        return match.group(0)!;
+      },
+    );
   }
 
   static String? _extractMarkdownTitle(String raw) {
@@ -345,7 +823,11 @@ class BookImporter {
   }
 
   static String _decodeUtf8Safe(Uint8List bytes) {
-    return utf8.decode(bytes, allowMalformed: true);
+    var decoded = utf8.decode(bytes, allowMalformed: true);
+    if (decoded.startsWith('\uFEFF')) {
+      decoded = decoded.substring(1);
+    }
+    return decoded;
   }
 
   static String _titleFromFileName(String fileName) {

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_spacing.dart';
-import '../../core/theme/app_typography.dart';
+import '../../core/widgets/book_cover_card.dart';
 import '../../data/mock/mock_data.dart';
 import '../../data/models/book.dart';
 import '../../data/state/community_store.dart';
@@ -12,7 +12,9 @@ import '../reader/reader_screen.dart';
 import '../reader/services/tts/tts_settings_store.dart';
 import '../video/models/video_lesson.dart';
 import '../video/video_player_screen.dart';
+import 'models/library_display_settings.dart';
 import 'widgets/import_book_sheet.dart';
+import 'widgets/library_appearance_sheet.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({
@@ -40,6 +42,55 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   String _selectedCategory = MockData.bookCategories.first;
+  final LibraryDisplayStore _displayStore = LibraryDisplayStore();
+
+  @override
+  void initState() {
+    super.initState();
+    _displayStore.initialize();
+  }
+
+  @override
+  void dispose() {
+    _displayStore.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openAppearanceSheet() async {
+    final palette = context.palette;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppSpacing.radiusLg),
+        ),
+      ),
+      builder: (_) => LibraryAppearanceSheet(
+        displayStore: _displayStore,
+        currentThemeMode: widget.currentThemeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
+      ),
+    );
+  }
+
+  List<Book> _sortBooks(List<Book> input, LibrarySortMode sortBy) {
+    final copy = List<Book>.of(input);
+    switch (sortBy) {
+      case LibrarySortMode.newest:
+        return copy;
+      case LibrarySortMode.progress:
+        copy.sort((a, b) => b.progress.compareTo(a.progress));
+        return copy;
+      case LibrarySortMode.title:
+        copy.sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        return copy;
+      case LibrarySortMode.author:
+        copy.sort((a, b) => a.author.toLowerCase().compareTo(b.author.toLowerCase()));
+        return copy;
+    }
+  }
 
   Future<void> _openImportSheet() async {
     final palette = context.palette;
@@ -55,6 +106,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       builder: (_) => ImportBookSheet(libraryStore: widget.libraryStore),
     );
     if (addedTitle != null && mounted) {
+      setState(() => _selectedCategory = MockData.bookCategories.first);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Đã nhập sách “$addedTitle” vào thư viện.')),
       );
@@ -182,6 +234,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
           currentThemeMode: widget.currentThemeMode,
           onThemeModeChanged: widget.onThemeModeChanged,
           communityStore: widget.communityStore,
+          libraryStore: widget.libraryStore,
+          voiceName: widget.ttsSettingsStore.voiceId,
           ttsEngine: widget.ttsSettingsStore.buildEngine(bookId: book.id),
           onQuoteSentToGroup: widget.onQuoteSentToGroup,
         ),
@@ -190,84 +244,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return;
   }
 
-  void _unusedLegacySheet(Book book) {
-    final palette = context.palette;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: palette.background,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(AppSpacing.radiusLg),
-        ),
-      ),
-      builder: (context) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          book.author,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          book.title,
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.md),
-              Divider(color: palette.border),
-              const SizedBox(height: AppSpacing.md),
-              for (final paragraph in book.sampleParagraphs) ...[
-                Text(
-                  paragraph,
-                  style: AppTypography.readingBody(
-                    palette: palette,
-                    fontSize: 17,
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-              ],
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                'Bản xem thử · Trình đọc EPUB đầy đủ sẽ được thêm ở Giai đoạn 2.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
 
     return ListenableBuilder(
-      listenable: widget.libraryStore,
+      listenable: Listenable.merge([widget.libraryStore, _displayStore]),
       builder: (context, _) {
+        final display = _displayStore.settings;
         final allBooks = widget.libraryStore.books;
         final featured = allBooks.isNotEmpty ? allBooks.first : null;
-        final filtered = widget.libraryStore.filterByCategory(_selectedCategory);
+        final filtered = _sortBooks(
+          widget.libraryStore.filterByCategory(_selectedCategory),
+          display.sortBy,
+        );
 
         return SafeArea(
           child: ListView(
@@ -302,7 +292,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       backgroundColor: palette.accent,
                       foregroundColor: palette.accentOnColor,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
+                        horizontal: 11,
                         vertical: 8,
                       ),
                       shape: const RoundedRectangleBorder(
@@ -312,10 +302,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     icon: const Icon(Icons.add_rounded, size: 17),
                     label: const Text(
                       'Nhập sách',
-                      style: TextStyle(fontSize: 13),
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Container(
                     decoration: BoxDecoration(
                       color: palette.surface,
@@ -323,11 +313,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       border: Border.all(color: palette.border),
                     ),
                     child: IconButton(
-                      onPressed: () {},
-                      tooltip: 'Tìm sách',
+                      onPressed: _openAppearanceSheet,
+                      tooltip: 'Tinh chỉnh giao diện',
                       icon: Icon(
-                        Icons.search_rounded,
-                        color: palette.textSecondary,
+                        Icons.tune_rounded,
+                        color: palette.accent,
                         size: 20,
                       ),
                     ),
@@ -337,9 +327,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
               const SizedBox(height: AppSpacing.lg),
 
               // Sách đang đọc nổi bật
-              if (featured != null) ...[
+              if (display.showCurrentlyReading && featured != null) ...[
                 _CurrentlyReadingCard(
                   book: featured,
+                  showFormatBadge: display.showFormatBadge,
+                  showProgressBar: display.showProgressBar,
                   onTap: () => _openQuickPreview(featured),
                 ),
                 const SizedBox(height: AppSpacing.lg),
@@ -383,9 +375,37 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
               const SizedBox(height: AppSpacing.lg),
 
-              Text(
-                'Danh sách sách (${filtered.length})',
-                style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Danh sách sách (${filtered.length})',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _openAppearanceSheet,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    icon: Icon(
+                      Icons.palette_outlined,
+                      size: 16,
+                      color: palette.accent,
+                    ),
+                    label: Text(
+                      'Giao diện',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.accent,
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: AppSpacing.sm),
 
@@ -409,16 +429,47 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                   ),
                 )
+              else if (display.viewMode == LibraryViewMode.list)
+                Column(
+                  children: filtered.map((book) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: ListenableBuilder(
+                        listenable: widget.offlineService,
+                        builder: (context, _) => _BookListItem(
+                          book: book,
+                          showFormatBadge: display.showFormatBadge,
+                          showProgressBar: display.showProgressBar,
+                          isDownloaded: widget.offlineService.isDownloaded(
+                            book.id,
+                          ),
+                          isDownloading: widget.offlineService.isDownloading(
+                            book.id,
+                          ),
+                          onToggleDownload: () =>
+                              widget.offlineService.toggleDownload(book.id),
+                          onMoreTap: () => _openBookActionsSheet(book),
+                          onTap: () => _openQuickPreview(book),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                )
               else
                 GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: filtered.length,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: 14,
-                    mainAxisSpacing: 14,
-                    childAspectRatio: 0.78,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount:
+                        display.viewMode == LibraryViewMode.grid3 ? 3 : 2,
+                    crossAxisSpacing:
+                        display.viewMode == LibraryViewMode.grid3 ? 10 : 14,
+                    mainAxisSpacing:
+                        display.viewMode == LibraryViewMode.grid3 ? 10 : 14,
+                    childAspectRatio: display.viewMode == LibraryViewMode.grid3
+                        ? (display.coverScale.childAspectRatio - 0.08)
+                        : display.coverScale.childAspectRatio,
                   ),
                   itemBuilder: (context, index) {
                     final book = filtered[index];
@@ -426,6 +477,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       listenable: widget.offlineService,
                       builder: (context, _) => _BookGridItem(
                         book: book,
+                        compact: display.viewMode == LibraryViewMode.grid3,
+                        showFormatBadge: display.showFormatBadge,
+                        showProgressBar: display.showProgressBar,
                         isDownloaded: widget.offlineService.isDownloaded(
                           book.id,
                         ),
@@ -440,12 +494,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     );
                   },
                 ),
-              const SizedBox(height: AppSpacing.xl),
 
-              Text(
-                'Video bài học',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
+              if (display.showVideoSection) ...[
+                const SizedBox(height: AppSpacing.xl),
+                Text(
+                  'Video bài học',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               const SizedBox(height: AppSpacing.sm),
               SizedBox(
                 height: 118,
@@ -519,6 +574,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   },
                 ),
               ),
+              ],
             ],
           ),
         );
@@ -528,9 +584,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
 }
 
 class _CurrentlyReadingCard extends StatelessWidget {
-  const _CurrentlyReadingCard({required this.book, required this.onTap});
+  const _CurrentlyReadingCard({
+    required this.book,
+    required this.showFormatBadge,
+    required this.showProgressBar,
+    required this.onTap,
+  });
 
   final Book book;
+  final bool showFormatBadge;
+  final bool showProgressBar;
   final VoidCallback onTap;
 
   @override
@@ -546,7 +609,7 @@ class _CurrentlyReadingCard extends StatelessWidget {
           padding: const EdgeInsets.all(AppSpacing.cardPadding),
           child: Row(
             children: [
-              _MiniCover(book: book),
+              _MiniCover(book: book, showFormatBadge: showFormatBadge),
               const SizedBox(width: AppSpacing.md),
               Expanded(
                 child: Column(
@@ -573,33 +636,35 @@ class _CurrentlyReadingCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
-                    const SizedBox(height: AppSpacing.sm),
-                    ClipRRect(
-                      borderRadius: AppSpacing.pillRadius,
-                      child: LinearProgressIndicator(
-                        value: book.progress,
-                        minHeight: 5,
-                        backgroundColor: palette.border,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          palette.accent,
+                    if (showProgressBar) ...[
+                      const SizedBox(height: AppSpacing.sm),
+                      ClipRRect(
+                        borderRadius: AppSpacing.pillRadius,
+                        child: LinearProgressIndicator(
+                          value: book.progress,
+                          minHeight: 5,
+                          backgroundColor: palette.border,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            palette.accent,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Chương ${book.currentChapter}/${book.totalChapters}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                        Text(
-                          '$percent%',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Chương ${book.currentChapter}/${book.totalChapters}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          Text(
+                            '$percent%',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -612,51 +677,19 @@ class _CurrentlyReadingCard extends StatelessWidget {
 }
 
 class _MiniCover extends StatelessWidget {
-  const _MiniCover({required this.book});
+  const _MiniCover({required this.book, this.showFormatBadge = true});
 
   final Book book;
+  final bool showFormatBadge;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return BookCoverArt(
+      book: book,
       width: 72,
       height: 108,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        borderRadius: AppSpacing.coverRadius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [book.coverStartColor, book.coverEndColor],
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            'EPUB',
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.78),
-              fontSize: 9.5,
-              fontWeight: FontWeight.w600,
-              letterSpacing: 0.6,
-            ),
-          ),
-          Text(
-            book.title,
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontFamily: AppTypography.readingFontFamily,
-              color: Colors.white,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              height: 1.25,
-            ),
-          ),
-        ],
-      ),
+      compact: true,
+      showFormatBadge: showFormatBadge,
     );
   }
 }
@@ -669,6 +702,9 @@ class _BookGridItem extends StatelessWidget {
     required this.onToggleDownload,
     required this.onMoreTap,
     required this.onTap,
+    this.compact = false,
+    this.showFormatBadge = true,
+    this.showProgressBar = true,
   });
 
   final Book book;
@@ -677,6 +713,9 @@ class _BookGridItem extends StatelessWidget {
   final VoidCallback onToggleDownload;
   final VoidCallback onMoreTap;
   final VoidCallback onTap;
+  final bool compact;
+  final bool showFormatBadge;
+  final bool showProgressBar;
 
   @override
   Widget build(BuildContext context) {
@@ -686,126 +725,217 @@ class _BookGridItem extends StatelessWidget {
         borderRadius: AppSpacing.cardRadius,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(10),
+          padding: EdgeInsets.all(compact ? 6 : 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Container(
+                child: BookCoverArt(
+                  book: book,
                   width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    borderRadius: AppSpacing.coverRadius,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [book.coverStartColor, book.coverEndColor],
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              book.category,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.85),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          if (book.hasAudio) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.headphones_rounded,
-                              size: 14,
-                              color: Colors.white.withValues(alpha: 0.9),
-                            ),
-                          ],
-                        ],
-                      ),
-                      Text(
-                        book.title,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: AppTypography.readingFontFamily,
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          height: 1.25,
-                        ),
-                      ),
-                    ],
-                  ),
+                  height: double.infinity,
+                  compact: compact,
+                  showFormatBadge: showFormatBadge,
                 ),
               ),
-              const SizedBox(height: 10),
+              SizedBox(height: compact ? 6 : 8),
+              if (showProgressBar && book.progress > 0) ...[
+                ClipRRect(
+                  borderRadius: AppSpacing.pillRadius,
+                  child: LinearProgressIndicator(
+                    value: book.progress.clamp(0.0, 1.0),
+                    minHeight: 3,
+                    backgroundColor: palette.border,
+                    valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                  ),
+                ),
+                const SizedBox(height: 5),
+              ],
               Text(
                 book.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontSize: compact ? 11.5 : 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              const SizedBox(height: 2),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      book.author,
+              if (!compact) ...[
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        book.author,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: AppSpacing.pillRadius,
+                      onTap: onToggleDownload,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: isDownloading
+                            ? SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: palette.accent,
+                                ),
+                              )
+                            : Icon(
+                                isDownloaded
+                                    ? Icons.offline_pin_rounded
+                                    : Icons.download_for_offline_outlined,
+                                size: 18,
+                                color: isDownloaded
+                                    ? palette.accent
+                                    : palette.textSecondary,
+                              ),
+                      ),
+                    ),
+                    InkWell(
+                      borderRadius: AppSpacing.pillRadius,
+                      onTap: onMoreTap,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.more_vert_rounded,
+                          size: 17,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BookListItem extends StatelessWidget {
+  const _BookListItem({
+    required this.book,
+    required this.showFormatBadge,
+    required this.showProgressBar,
+    required this.isDownloaded,
+    required this.isDownloading,
+    required this.onToggleDownload,
+    required this.onMoreTap,
+    required this.onTap,
+  });
+
+  final Book book;
+  final bool showFormatBadge;
+  final bool showProgressBar;
+  final bool isDownloaded;
+  final bool isDownloading;
+  final VoidCallback onToggleDownload;
+  final VoidCallback onMoreTap;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final percent = (book.progress * 100).round();
+    return Card(
+      child: InkWell(
+        borderRadius: AppSpacing.cardRadius,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            children: [
+              BookCoverArt(
+                book: book,
+                width: 54,
+                height: 78,
+                compact: true,
+                showFormatBadge: showFormatBadge,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      book.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${book.author} · ${book.category}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: palette.textSecondary,
-                      ),
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
-                  ),
-                  InkWell(
-                    borderRadius: AppSpacing.pillRadius,
-                    onTap: onToggleDownload,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: isDownloading
-                          ? SizedBox(
-                              width: 15,
-                              height: 15,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: palette.accent,
+                    if (showProgressBar) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: AppSpacing.pillRadius,
+                              child: LinearProgressIndicator(
+                                value: book.progress.clamp(0.0, 1.0),
+                                minHeight: 4,
+                                backgroundColor: palette.border,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  palette.accent,
+                                ),
                               ),
-                            )
-                          : Icon(
-                              isDownloaded
-                                  ? Icons.offline_pin_rounded
-                                  : Icons.download_for_offline_outlined,
-                              size: 18,
-                              color: isDownloaded
-                                  ? palette.accent
-                                  : palette.textSecondary,
                             ),
-                    ),
-                  ),
-                  InkWell(
-                    borderRadius: AppSpacing.pillRadius,
-                    onTap: onMoreTap,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        Icons.more_vert_rounded,
-                        size: 17,
-                        color: palette.textSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$percent%',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                    ),
-                  ),
-                ],
+                    ],
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: onToggleDownload,
+                icon: isDownloading
+                    ? SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: palette.accent,
+                        ),
+                      )
+                    : Icon(
+                        isDownloaded
+                            ? Icons.offline_pin_rounded
+                            : Icons.download_for_offline_outlined,
+                        color: isDownloaded
+                            ? palette.accent
+                            : palette.textSecondary,
+                      ),
+              ),
+              IconButton(
+                onPressed: onMoreTap,
+                icon: Icon(
+                  Icons.more_vert_rounded,
+                  color: palette.textSecondary,
+                ),
               ),
             ],
           ),

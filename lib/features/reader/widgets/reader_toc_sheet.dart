@@ -55,36 +55,62 @@ class ReaderTocSheet extends StatelessWidget {
               Expanded(
                 child: TabBarView(
                   children: [
-                    // Tab 1: Mục lục
-                    ListView.separated(
-                      padding: const EdgeInsets.all(AppSpacing.md),
-                      itemCount: document.chapters.length,
-                      separatorBuilder: (_, _) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final chapter = document.chapters[index];
-                        final active = index == currentChapterIndex;
-                        return ListTile(
-                          title: Text(
-                            chapter.title,
-                            style: TextStyle(
-                              fontWeight: active
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
-                              color: active
-                                  ? palette.accent
-                                  : palette.textPrimary,
-                            ),
-                          ),
-                          trailing: active
-                              ? Icon(
-                                  Icons.bookmark_rounded,
-                                  size: 18,
-                                  color: palette.accent,
-                                )
-                              : null,
-                          onTap: () {
-                            Navigator.pop(context);
-                            onJumpToChapter(index);
+                    // Tab 1: Mục lục nhiều cấp
+                    Builder(
+                      builder: (context) {
+                        final entries = document.tocEntries.isNotEmpty
+                            ? document.tocEntries
+                            : [
+                                for (var i = 0;
+                                    i < document.chapters.length;
+                                    i++)
+                                  EpubTocEntry(
+                                    title: document.chapters[i].title,
+                                    chapterIndex: i,
+                                    level: 0,
+                                  ),
+                              ];
+                        return ListView.separated(
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          itemCount: entries.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final entry = entries[index];
+                            final active =
+                                entry.chapterIndex == currentChapterIndex &&
+                                entry.level <= 1;
+                            final indent = (entry.level.clamp(0, 3)) * 18.0;
+                            return ListTile(
+                              contentPadding: EdgeInsets.only(
+                                left: 12 + indent,
+                                right: 12,
+                              ),
+                              title: Text(
+                                entry.title,
+                                style: TextStyle(
+                                  fontSize: entry.level == 0
+                                      ? 14.5
+                                      : (entry.level == 1 ? 13.5 : 13),
+                                  fontWeight: entry.level == 0 || active
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                  color: active
+                                      ? palette.accent
+                                      : palette.textPrimary,
+                                ),
+                              ),
+                              trailing: active
+                                  ? Icon(
+                                      Icons.bookmark_rounded,
+                                      size: 18,
+                                      color: palette.accent,
+                                    )
+                                  : null,
+                              onTap: () {
+                                Navigator.pop(context);
+                                onJumpToChapter(entry.chapterIndex);
+                              },
+                            );
                           },
                         );
                       },

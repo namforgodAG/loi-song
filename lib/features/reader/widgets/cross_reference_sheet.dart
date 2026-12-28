@@ -14,14 +14,20 @@ class CrossReferenceSheet extends StatelessWidget {
     super.key,
     required this.reference,
     required this.onOpenBook,
+    this.allBooks,
   });
 
   final CrossReference reference;
   final void Function(Book targetBook, int chapterIndex) onOpenBook;
+  final List<Book>? allBooks;
 
   Book? _findTargetBook() {
     final id = reference.targetBookId;
     if (id == null) return null;
+    final pool = allBooks ?? MockData.books;
+    for (final book in pool) {
+      if (book.id == id) return book;
+    }
     for (final book in MockData.books) {
       if (book.id == id) return book;
     }
@@ -177,6 +183,239 @@ class CrossReferenceSheet extends StatelessWidget {
                   : const SizedBox.shrink(),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom sheet hiển thị kết quả **tham chiếu chéo tất cả sách trong thư viện**
+/// kèm **liên kết tra cứu Internet** cho cụm từ người dùng vừa bôi đen.
+class CrossLibraryResultsSheet extends StatelessWidget {
+  const CrossLibraryResultsSheet({
+    super.key,
+    required this.phrase,
+    required this.libraryResults,
+    required this.webLinks,
+    required this.allBooks,
+    required this.onOpenBook,
+  });
+
+  final String phrase;
+  final List<CrossReference> libraryResults;
+  final List<CrossReference> webLinks;
+  final List<Book> allBooks;
+  final void Function(Book targetBook, int chapterIndex) onOpenBook;
+
+  Book? _findBook(String? id) {
+    if (id == null) return null;
+    for (final b in allBooks) {
+      if (b.id == id) return b;
+    }
+    return null;
+  }
+
+  Future<void> _openUrl(BuildContext context, String urlString) async {
+    final uri = Uri.tryParse(urlString);
+    if (uri == null || !(uri.isScheme('https') || uri.isScheme('http'))) return;
+    final ok = await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Không mở được trình duyệt trong app.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.md,
+            AppSpacing.xl,
+            AppSpacing.xl,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: AppSpacing.md),
+                  decoration: BoxDecoration(
+                    color: palette.border,
+                    borderRadius: AppSpacing.pillRadius,
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Tham chiếu chéo & Internet',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        Text(
+                          'Cụm từ: “$phrase”',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: palette.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Expanded(
+                child: ListView(
+                  children: [
+                    Text(
+                      'Trong tất cả sách thư viện (${libraryResults.length})',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    if (libraryResults.isEmpty)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: palette.background,
+                          borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                          border: Border.all(color: palette.border),
+                        ),
+                        child: Text(
+                          'Chưa thấy đoạn trùng khớp ở sách khác trong thư viện. Bạn có thể tra cứu trực tiếp trên Internet bên dưới.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      )
+                    else
+                      for (final ref in libraryResults)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: palette.background,
+                              borderRadius: BorderRadius.circular(
+                                AppSpacing.radiusSm,
+                              ),
+                              border: Border.all(color: palette.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  ref.title,
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  ref.sourceLabel,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  ref.excerpt,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: palette.textPrimary,
+                                        height: 1.5,
+                                      ),
+                                ),
+                                const SizedBox(height: 6),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: TextButton.icon(
+                                    onPressed: () {
+                                      final book = _findBook(ref.targetBookId);
+                                      if (book == null) return;
+                                      Navigator.pop(context);
+                                      onOpenBook(book, ref.targetChapterIndex);
+                                    },
+                                    icon: const Icon(
+                                      Icons.menu_book_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('Mở sách đó'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    const SizedBox(height: AppSpacing.md),
+                    Text(
+                      'Nguồn trên Internet',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    for (final web in webLinks)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            side: BorderSide(color: palette.border),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                AppSpacing.radiusSm,
+                              ),
+                            ),
+                          ),
+                          onPressed: web.url == null
+                              ? null
+                              : () => _openUrl(context, web.url!),
+                          icon: Icon(
+                            Icons.public_rounded,
+                            size: 18,
+                            color: palette.accent,
+                          ),
+                          label: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                web.title,
+                                style: Theme.of(context).textTheme.bodyMedium
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                              Text(
+                                web.sourceLabel,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

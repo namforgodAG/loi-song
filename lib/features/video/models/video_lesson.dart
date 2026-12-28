@@ -58,7 +58,7 @@ abstract final class VideoLessonsData {
     VideoLesson(
       id: 'v2',
       title: 'Cách đọc chậm và cầu nguyện cùng Thi Thiên',
-      speaker: 'Ban Biên Tập Lời Sống',
+      speaker: 'Ban Biên Tập Thiên Thư',
       description:
           'Hướng dẫn thực hành Lectio Divina đơn giản cho buổi tĩnh nguyện 15 phút mỗi sáng.',
       sourceType: VideoSourceType.vimeo,
@@ -68,7 +68,7 @@ abstract final class VideoLessonsData {
     ),
     VideoLesson(
       id: 'v3',
-      title: 'Giới thiệu ứng dụng đọc sách & nhóm nhỏ Lời Sống',
+      title: 'Giới thiệu ứng dụng đọc sách & nhóm nhỏ Thiên Thư',
       speaker: 'Ban Mục Vụ Hội Thánh',
       description:
           'Video phát qua chuẩn HLS tốc độ cao, tự động điều chỉnh chất lượng theo mạng di động.',

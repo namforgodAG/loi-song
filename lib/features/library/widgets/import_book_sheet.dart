@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -29,6 +32,8 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
   late String _selectedCategory;
   bool _isBusy = false;
   String? _errorText;
+  Uint8List? _coverBytes;
+  String? _coverFileName;
 
   List<String> get _categories =>
       MockData.bookCategories.where((c) => c != 'Tất cả').toList();
@@ -48,22 +53,59 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
     super.dispose();
   }
 
+  Future<Uint8List> _readPickedBytes(PlatformFile file) async {
+    try {
+      final data = await file.readAsBytes();
+      if (data.isNotEmpty) return data;
+    } catch (_) {}
+    final path = file.path;
+    if (path != null && path.isNotEmpty) {
+      final ioFile = File(path);
+      if (await ioFile.exists()) {
+        return ioFile.readAsBytes();
+      }
+    }
+    throw const FormatException(
+      'Không đọc được dữ liệu tệp. Hãy đảm bảo tệp đã tải về máy trước khi chọn.',
+    );
+  }
+
+  Future<void> _pickCoverImage() async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.image,
+      );
+      if (file == null) return;
+      final bytes = await _readPickedBytes(file);
+      if (!mounted) return;
+      setState(() {
+        _coverBytes = bytes;
+        _coverFileName = file.name;
+        _errorText = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorText = 'Không chọn được ảnh bìa: $e';
+      });
+    }
+  }
+
   Future<void> _pickFileFromDevice() async {
     setState(() {
       _isBusy = true;
       _errorText = null;
     });
     try {
-      final file = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: BookImporter.supportedExtensions,
-      );
+      // Dùng FileType.any vì nhiều máy Android không nhận MIME type của .epub
+      // và sẽ làm mờ tệp nếu dùng FileType.custom.
+      final file = await FilePicker.pickFile(type: FileType.any);
       if (file == null) {
         if (mounted) setState(() => _isBusy = false);
         return;
       }
 
-      final bytes = await file.readAsBytes();
+      final bytes = await _readPickedBytes(file);
 
       final book = BookImporter.importFromBytes(
         bytes: bytes,
@@ -72,9 +114,15 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
         source: BookImportSource.device,
         overrideTitle: _titleController.text,
         overrideAuthor: _authorController.text,
+        overrideCoverBytes: _coverBytes,
       );
       widget.libraryStore.addBook(book);
-      if (mounted) Navigator.pop(context, book.title);
+      if (mounted) {
+        Navigator.pop(
+          context,
+          '${book.title} (${book.formatLabel} · ${book.totalChapters} chương)',
+        );
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -102,9 +150,15 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
         category: _selectedCategory,
         overrideTitle: _titleController.text,
         overrideAuthor: _authorController.text,
+        overrideCoverBytes: _coverBytes,
       );
       widget.libraryStore.addBook(book);
-      if (mounted) Navigator.pop(context, book.title);
+      if (mounted) {
+        Navigator.pop(
+          context,
+          '${book.title} (${book.formatLabel} · ${book.totalChapters} chương)',
+        );
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -126,8 +180,9 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
       author: _authorController.text,
       category: _selectedCategory,
       contentText: _contentController.text,
+      coverImageBytes: _coverBytes,
     );
-    Navigator.pop(context, book.title);
+    Navigator.pop(context, '${book.title} (${book.formatLabel})');
   }
 
   @override
@@ -145,7 +200,7 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
             MediaQuery.viewInsetsOf(context).bottom + AppSpacing.xl,
           ),
           child: SizedBox(
-            height: MediaQuery.sizeOf(context).height * 0.68,
+            height: MediaQuery.sizeOf(context).height * 0.78,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -200,6 +255,94 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
                       setState(() => _selectedCategory = value);
                     }
                   },
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.background,
+                    borderRadius: BorderRadius.circular(AppSpacing.radiusSm),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: _coverBytes != null
+                            ? Image.memory(
+                                _coverBytes!,
+                                width: 34,
+                                height: 48,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) => Container(
+                                  width: 34,
+                                  height: 48,
+                                  color: palette.surface,
+                                  child: Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 16,
+                                    color: palette.textSecondary,
+                                  ),
+                                ),
+                              )
+                            : Container(
+                                width: 34,
+                                height: 48,
+                                color: palette.surface,
+                                child: Icon(
+                                  Icons.image_outlined,
+                                  size: 18,
+                                  color: palette.textSecondary,
+                                ),
+                              ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _coverBytes != null
+                                  ? (_coverFileName ?? 'Đã chọn ảnh bìa')
+                                  : 'Ảnh bìa (tuỳ chọn)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: palette.textPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                            Text(
+                              _coverBytes != null
+                                  ? 'Sẽ hiển thị trên kệ sách Thư viện'
+                                  : 'EPUB sẽ tự lấy bìa có sẵn trong tệp',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(fontSize: 11.5),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_coverBytes != null)
+                        IconButton(
+                          tooltip: 'Gỡ ảnh bìa đã chọn',
+                          onPressed: () => setState(() {
+                            _coverBytes = null;
+                            _coverFileName = null;
+                          }),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                      TextButton(
+                        onPressed: _isBusy ? null : _pickCoverImage,
+                        child: Text(_coverBytes != null ? 'Đổi ảnh' : 'Chọn ảnh'),
+                      ),
+                    ],
+                  ),
                 ),
                 if (_errorText != null) ...[
                   const SizedBox(height: AppSpacing.sm),

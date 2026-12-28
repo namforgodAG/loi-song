@@ -17,6 +17,17 @@ enum ReaderLayoutMode {
   final String label;
 }
 
+enum ReaderTextAlign {
+  left('Trái', TextAlign.left, 'left'),
+  justify('Căn đều', TextAlign.justify, 'justify'),
+  center('Giữa', TextAlign.center, 'center');
+
+  const ReaderTextAlign(this.label, this.flutterAlign, this.cssValue);
+  final String label;
+  final TextAlign flutterAlign;
+  final String cssValue;
+}
+
 enum HighlightColor {
   yellow('Vàng', Color(0xFFFFE082), Color(0x66FFD54F)),
   green('Xanh lá', Color(0xFFA5D6A7), Color(0x5581C784)),
@@ -36,6 +47,7 @@ class ReaderSettings {
     this.lineHeight = 1.75,
     this.fontFamily = ReaderFontFamily.serif,
     this.layoutMode = ReaderLayoutMode.scroll,
+    this.textAlign = ReaderTextAlign.justify,
     this.brightness = 1.0,
   });
 
@@ -43,6 +55,7 @@ class ReaderSettings {
   final double lineHeight;
   final ReaderFontFamily fontFamily;
   final ReaderLayoutMode layoutMode;
+  final ReaderTextAlign textAlign;
   final double brightness; // 0.35 -> 1.0
 
   ReaderSettings copyWith({
@@ -50,6 +63,7 @@ class ReaderSettings {
     double? lineHeight,
     ReaderFontFamily? fontFamily,
     ReaderLayoutMode? layoutMode,
+    ReaderTextAlign? textAlign,
     double? brightness,
   }) {
     return ReaderSettings(
@@ -57,6 +71,7 @@ class ReaderSettings {
       lineHeight: lineHeight ?? this.lineHeight,
       fontFamily: fontFamily ?? this.fontFamily,
       layoutMode: layoutMode ?? this.layoutMode,
+      textAlign: textAlign ?? this.textAlign,
       brightness: brightness ?? this.brightness,
     );
   }
@@ -66,6 +81,7 @@ class ReaderSettings {
     'lineHeight': lineHeight,
     'fontFamily': fontFamily.name,
     'layoutMode': layoutMode.name,
+    'textAlign': textAlign.name,
     'brightness': brightness,
   };
 
@@ -80,6 +96,10 @@ class ReaderSettings {
       layoutMode: ReaderLayoutMode.values.firstWhere(
         (e) => e.name == json['layoutMode'],
         orElse: () => ReaderLayoutMode.scroll,
+      ),
+      textAlign: ReaderTextAlign.values.firstWhere(
+        (e) => e.name == json['textAlign'],
+        orElse: () => ReaderTextAlign.justify,
       ),
       brightness: (json['brightness'] as num?)?.toDouble() ?? 1.0,
     );
@@ -148,6 +168,9 @@ class ReaderHighlight {
     required this.excerpt,
     required this.color,
     this.note,
+    this.selectedText,
+    this.startOffset,
+    this.endOffset,
   });
 
   final String blockId;
@@ -156,13 +179,31 @@ class ReaderHighlight {
   final HighlightColor color;
   final String? note;
 
-  ReaderHighlight copyWith({HighlightColor? color, String? note}) {
+  /// Cụm từ được người dùng bôi đen để tô sáng chính xác trong đoạn văn.
+  final String? selectedText;
+  final int? startOffset;
+  final int? endOffset;
+
+  bool get isPhraseHighlight =>
+      (startOffset != null && endOffset != null && endOffset! > startOffset!) ||
+      (selectedText != null && selectedText!.trim().isNotEmpty);
+
+  ReaderHighlight copyWith({
+    HighlightColor? color,
+    String? note,
+    String? selectedText,
+    int? startOffset,
+    int? endOffset,
+  }) {
     return ReaderHighlight(
       blockId: blockId,
       chapterIndex: chapterIndex,
       excerpt: excerpt,
       color: color ?? this.color,
       note: note ?? this.note,
+      selectedText: selectedText ?? this.selectedText,
+      startOffset: startOffset ?? this.startOffset,
+      endOffset: endOffset ?? this.endOffset,
     );
   }
 
@@ -172,6 +213,9 @@ class ReaderHighlight {
     'excerpt': excerpt,
     'color': color.name,
     'note': note,
+    'selectedText': selectedText,
+    'startOffset': startOffset,
+    'endOffset': endOffset,
   };
 
   factory ReaderHighlight.fromJson(Map<String, dynamic> json) {
@@ -184,6 +228,9 @@ class ReaderHighlight {
         orElse: () => HighlightColor.yellow,
       ),
       note: json['note'] as String?,
+      selectedText: json['selectedText'] as String?,
+      startOffset: (json['startOffset'] as num?)?.toInt(),
+      endOffset: (json['endOffset'] as num?)?.toInt(),
     );
   }
 }

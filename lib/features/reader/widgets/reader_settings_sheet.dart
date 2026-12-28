@@ -217,6 +217,36 @@ class ReaderSettingsSheet extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.md),
 
+              // Căn lề văn bản (Trái / Căn đều / Giữa)
+              Row(
+                children: [
+                  Text(
+                    'Căn lề',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const Spacer(),
+                  SegmentedButton<ReaderTextAlign>(
+                    segments: ReaderTextAlign.values
+                        .map(
+                          (a) => ButtonSegment(
+                            value: a,
+                            label: Text(
+                              a.label,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    selected: {settings.textAlign},
+                    showSelectedIcon: false,
+                    onSelectionChanged: (selection) => onSettingsChanged(
+                      settings.copyWith(textAlign: selection.first),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.md),
+
               // Kiểu đọc: Cuộn dọc / Lật trang
               Row(
                 children: [

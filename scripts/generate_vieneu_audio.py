@@ -46,16 +46,26 @@ def extract_paragraphs_from_epub(epub_path: Path) -> list[str]:
     return paragraphs
 
 
+import unicodedata
+
+
+def slugify_voice(voice: str) -> str:
+    normalized = unicodedata.normalize("NFD", voice.strip().lower())
+    without_marks = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
+    without_marks = without_marks.replace("đ", "d")
+    return re.sub(r"[^a-z0-9]+", "_", without_marks).strip("_")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Tạo audio giọng Miền Nam VieNeu-TTS nhúng offline vào ứng dụng Lời Sống."
+        description="Tạo audio giọng nữ Miền Nam VieNeu-TTS (mặc định: Thục Đoan) nhúng offline vào ứng dụng Thiên Thư."
     )
     parser.add_argument("epub", type=Path, help="Đường dẫn tới file .epub")
     parser.add_argument("book_id", help="ID sách trong MockData (ví dụ: b1, b2)")
     parser.add_argument(
         "--voice",
-        default="Thùy Dung",
-        help="Tên giọng Miền Nam VieNeu-TTS (mặc định: Thùy Dung)",
+        default="Thục Đoan",
+        help="Tên giọng Miền Nam VieNeu-TTS (mặc định: Thục Đoan)",
     )
     parser.add_argument(
         "--out",
@@ -69,13 +79,14 @@ def main() -> None:
     if not paragraphs:
         raise SystemExit("Không tìm thấy đoạn văn nào trong file EPUB.")
 
-    target_dir = args.out / args.book_id
+    voice_slug = slugify_voice(args.voice)
+    target_dir = args.out / args.book_id / voice_slug
     target_dir.mkdir(parents=True, exist_ok=True)
 
     import soundfile as sf
     from vieneu import Vieneu  # type: ignore
 
-    print(f"Đang khởi tạo VieNeu-TTS (giọng: {args.voice})...")
+    print(f"Đang khởi tạo VieNeu-TTS (giọng: {args.voice} -> {voice_slug})...")
     tts = Vieneu()
     sample_rate = getattr(tts, "sample_rate", 48000)
 
@@ -88,11 +99,12 @@ def main() -> None:
             print(f"[{idx}/{len(paragraphs)}] Đang tạo: {filename}")
             audio = tts.infer(text=text, voice=args.voice)
             sf.write(filepath, audio, sample_rate, format="WAV")
-        segments[text] = f"assets/audio/{args.book_id}/{filename}"
+        segments[text] = f"assets/audio/{args.book_id}/{voice_slug}/{filename}"
 
     manifest = {
         "book_id": args.book_id,
         "voice": args.voice,
+        "voice_slug": voice_slug,
         "engine": "VieNeu-TTS v3 Turbo",
         "segments": segments,
     }
@@ -101,7 +113,7 @@ def main() -> None:
         json.dumps(manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    print(f"Hoàn tất! Đã lưu {len(segments)} đoạn audio vào {manifest_path}")
+    print(f"Hoàn tất! Đã lưu {len(segments)} đoạn audio giọng {args.voice} vào {manifest_path}")
 
 
 if __name__ == "__main__":

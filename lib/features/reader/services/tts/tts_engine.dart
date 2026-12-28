@@ -64,3 +64,11 @@ abstract interface class TtsEngine {
   /// Giải phóng tài nguyên khi đóng màn hình đọc.
   Future<void> dispose();
 }
+
+/// Callback báo vị trí từ đang đọc (startOffset, endOffset) trong đoạn văn.
+typedef TtsWordProgressCallback = void Function(int start, int end);
+
+/// Interface mở rộng cho các bộ máy đọc hỗ trợ tô sáng từng từ theo thời gian thực.
+abstract interface class WordProgressTtsEngine implements TtsEngine {
+  set onWordProgress(TtsWordProgressCallback? callback);
+}

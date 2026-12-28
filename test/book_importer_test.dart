@@ -102,4 +102,53 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('BookImporter truyền coverImageBytes và nhận diện định dạng không đuôi', () {
+    final samplePng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    );
+    final epubBytes = File('assets/books/suoi_nguon_binh_an.epub').readAsBytesSync();
+
+    // Không có đuôi .epub nhưng có magic bytes ZIP/EPUB + override bìa
+    final bookNoExt = BookImporter.importFromBytes(
+      bytes: epubBytes,
+      fileName: 'sach_khong_duoi',
+      category: 'Tĩnh nguyện',
+      source: BookImportSource.device,
+      overrideCoverBytes: samplePng,
+    );
+    expect(bookNoExt.formatLabel, 'EPUB');
+    expect(bookNoExt.coverImageBytes, equals(samplePng));
+    expect(bookNoExt.totalChapters, 3);
+
+    // DOCX dùng default namespace không tiền tố w:
+    final archive = Archive();
+    const docXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <body><p><r><t>Nội dung Word không tiền tố</t></r></p></body>
+</document>''';
+    final xmlBytes = utf8.encode(docXml);
+    archive.addFile(ArchiveFile('word/document.xml', xmlBytes.length, xmlBytes));
+    final zipBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+    final docxBook = BookImporter.importFromBytes(
+      bytes: zipBytes,
+      fileName: 'khong_duoi',
+      category: 'Đời sống',
+      source: BookImportSource.device,
+    );
+    expect(docxBook.formatLabel, 'DOCX');
+    expect(docxBook.sampleParagraphs, ['Nội dung Word không tiền tố']);
+
+    // HTML với entity đặc biệt & BOM
+    final htmlBook = BookImporter.importFromBytes(
+      bytes: Uint8List.fromList(
+        utf8.encode('\uFEFF<html><body><p>&ldquo;Bình&nbsp;an&rdquo; &mdash; 123</p></body></html>'),
+      ),
+      fileName: 'trang_khong_duoi',
+      category: 'Đời sống',
+      source: BookImportSource.device,
+    );
+    expect(htmlBook.formatLabel, 'HTML');
+    expect(htmlBook.sampleParagraphs, ['“Bình an” — 123']);
+  });
 }

@@ -1,11 +1,11 @@
 {
-    "name": "loi_song",
-    "short_name": "loi_song",
+    "name": "Thiên Thư",
+    "short_name": "Thiên Thư",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Ứng dụng đọc sách, nghe sách và cộng đồng hội thánh Thiên Thư.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -445,20 +445,17 @@ class ProfileScreen extends StatelessWidget {
                               ),
                             ],
                           ),
-                          if (isBundled) ...[
-                            const SizedBox(height: AppSpacing.sm),
-                            Text(
-                              'Phát file audio VieNeu-TTS tạo sẵn trong assets/audio/ (100% offline, không cần server). Chạy scripts/generate_vieneu_audio.py để tạo audio cho sách EPUB.',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                          if (isServer) ...[
+                          if (isBundled || isServer) ...[
                             const SizedBox(height: AppSpacing.sm),
                             DropdownButtonFormField<String>(
-                              initialValue: ttsSettingsStore.voiceId,
+                              initialValue: VieNeuSouthernVoices.all.any(
+                                (v) => v.id == ttsSettingsStore.voiceId,
+                              )
+                                  ? ttsSettingsStore.voiceId
+                                  : VieNeuSouthernVoices.defaultVoiceId,
                               isExpanded: true,
                               decoration: InputDecoration(
-                                labelText: 'Chọn giọng Miền Nam',
+                                labelText: 'Chọn giọng Miền Nam (VieNeu-TTS)',
                                 isDense: true,
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(
@@ -483,6 +480,26 @@ class ProfileScreen extends StatelessWidget {
                                 }
                               },
                             ),
+                          ],
+                          if (isBundled) ...[
+                            const SizedBox(height: AppSpacing.xs),
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: palette.accentSoft,
+                                borderRadius: BorderRadius.circular(
+                                  AppSpacing.radiusSm,
+                                ),
+                              ),
+                              child: Text(
+                                'Đang chọn: ${ttsSettingsStore.voiceId} (100% offline, không lệ thuộc giọng mặc định của máy). '
+                                'Dùng tệp manifest tại assets/audio/<mã_sách>/${VieNeuSouthernVoices.slugForVoice(ttsSettingsStore.voiceId)}/manifest.json. '
+                                'Chạy scripts/tao_giong_thuc_doan.sh để đóng gói âm thanh thật từ VieNeu-TTS vào APK.',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ),
+                          ],
+                          if (isServer) ...[
                             const SizedBox(height: AppSpacing.xs),
                             TextFormField(
                               initialValue: ttsSettingsStore.serverUrl,

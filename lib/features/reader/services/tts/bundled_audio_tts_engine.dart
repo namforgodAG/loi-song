@@ -5,11 +5,13 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'neu_tts_engine.dart';
 import 'tts_engine.dart';
 
 /// Bộ đọc **không qua máy chủ & không phụ thuộc thiết bị**:
-/// Phát trực tiếp các file audio (MP3/WAV) giọng Miền Nam **VieNeu-TTS (Thùy Dung)**
-/// đã được tạo sẵn một lần và nhúng trong `assets/audio/<bookId>/manifest.json`.
+/// Phát trực tiếp các file audio (MP3/WAV) giọng nữ Miền Nam **VieNeu-TTS (Thục Đoan / Thùy Dung)**
+/// đã được tạo sẵn một lần và nhúng trong `assets/audio/<bookId>/<voiceSlug>/manifest.json`
+/// (hoặc dự phòng tại `assets/audio/<bookId>/manifest.json`).
 ///
 /// Ưu điểm:
 /// - 100% offline, không cần server, không cần Internet.
@@ -18,11 +20,15 @@ import 'tts_engine.dart';
 class BundledAudioTtsEngine implements TtsEngine {
   BundledAudioTtsEngine({
     required this.bookId,
+    this.voiceId = VieNeuSouthernVoices.defaultVoiceId,
     this.fallbackEngine,
     AudioPlayer? audioPlayer,
   }) : _player = audioPlayer;
 
   final String bookId;
+
+  /// Tên giọng VieNeu-TTS đang chọn (mặc định: "Thục Đoan").
+  final String voiceId;
 
   /// Bộ đọc dự phòng nếu cuốn sách này chưa được tạo sẵn file audio.
   final TtsEngine? fallbackEngine;
@@ -30,6 +36,8 @@ class BundledAudioTtsEngine implements TtsEngine {
   AudioPlayer? _player;
   StreamSubscription<void>? _completeSub;
   Map<String, String> _textToAsset = {};
+  String? _loadedVoice;
+  String? _loadedManifestPath;
   bool _initialized = false;
   bool _hasManifest = false;
 
@@ -44,6 +52,19 @@ class BundledAudioTtsEngine implements TtsEngine {
 
   bool get hasBundledAudio => _hasManifest && _textToAsset.isNotEmpty;
 
+  String? get loadedVoice => _loadedVoice;
+
+  String? get loadedManifestPath => _loadedManifestPath;
+
+  /// Thứ tự đường dẫn manifest ưu tiên theo giọng đang chọn.
+  List<String> manifestCandidates() {
+    final slug = VieNeuSouthernVoices.slugForVoice(voiceId);
+    return [
+      if (slug.isNotEmpty) 'assets/audio/$bookId/$slug/manifest.json',
+      'assets/audio/$bookId/manifest.json',
+    ];
+  }
+
   AudioPlayer _ensurePlayer() {
     _player ??= AudioPlayer();
     return _player!;
@@ -51,24 +72,31 @@ class BundledAudioTtsEngine implements TtsEngine {
 
   /// Tải manifest ánh xạ nội dung đoạn văn -> đường dẫn file audio trong assets.
   Future<void> loadManifest() async {
-    final manifestPath = 'assets/audio/$bookId/manifest.json';
-    try {
-      final raw = await rootBundle.loadString(manifestPath);
-      loadManifestFromJson(raw);
-    } catch (_) {
-      _hasManifest = false;
-      _textToAsset = {};
+    for (final manifestPath in manifestCandidates()) {
+      try {
+        final raw = await rootBundle.loadString(manifestPath);
+        loadManifestFromJson(raw, manifestPath: manifestPath);
+        if (_hasManifest) return;
+      } catch (_) {
+        // Thử đường dẫn dự phòng tiếp theo.
+      }
     }
+    _hasManifest = false;
+    _loadedVoice = null;
+    _loadedManifestPath = null;
+    _textToAsset = {};
   }
 
   /// Cho phép kiểm thử trực tiếp mà không phụ thuộc rootBundle.
   @visibleForTesting
-  void loadManifestFromJson(String jsonString) {
+  void loadManifestFromJson(String jsonString, {String? manifestPath}) {
     final decoded = jsonDecode(jsonString) as Map<String, dynamic>;
     final items = decoded['segments'] as Map<String, dynamic>? ?? const {};
     _textToAsset = items.map(
       (key, value) => MapEntry(_normalizeText(key), value.toString()),
     );
+    _loadedVoice = decoded['voice']?.toString() ?? voiceId;
+    _loadedManifestPath = manifestPath;
     _hasManifest = _textToAsset.isNotEmpty;
   }
 
@@ -117,8 +145,8 @@ class BundledAudioTtsEngine implements TtsEngine {
     }
 
     onError?.call(
-      'Chưa có file audio giọng Miền Nam cho sách này. '
-      'Hãy chạy script `scripts/generate_vieneu_audio.py` để tạo file offline nhúng vào app.',
+      'Chưa có file audio giọng "$voiceId" cho sách này. '
+      'Hãy chạy `scripts/tao_giong_thuc_doan.sh` (VieNeu-TTS) để tạo file offline nhúng vào app.',
     );
   }
 

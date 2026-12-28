@@ -18,6 +18,9 @@ class Book {
     this.hasAudio = false,
     this.epubAssetPath,
     this.epubBytes,
+    this.coverImageBytes,
+    this.originalHtml,
+    this.originalBytes,
     this.formatLabel = 'EPUB',
     this.sourceLabel,
   });
@@ -38,6 +41,15 @@ class Book {
 
   /// Dữ liệu EPUB thô khi người dùng nhập file từ điện thoại hoặc liên kết URL.
   final Uint8List? epubBytes;
+
+  /// Ảnh bìa sách trích xuất từ EPUB hoặc do người dùng chọn khi nhập sách.
+  final Uint8List? coverImageBytes;
+
+  /// HTML đầy đủ giữ nguyên thiết kế gốc (cho HTML, DOCX, Markdown).
+  final String? originalHtml;
+
+  /// Byte nguyên bản của tệp nhập vào (PDF, HTML, DOCX, EPUB, ...).
+  final Uint8List? originalBytes;
 
   /// Định dạng gốc của sách (EPUB, DOCX, TXT, MD, HTML, PDF).
   final String formatLabel;

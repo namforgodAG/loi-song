@@ -25,18 +25,47 @@ class SouthernVoiceOption {
 }
 
 abstract final class VieNeuSouthernVoices {
-  static const String defaultVoiceId = 'Thùy Dung';
+  static const String defaultVoiceId = 'Thục Đoan';
 
   static const List<SouthernVoiceOption> all = [
-    SouthernVoiceOption(id: 'Thùy Dung', gender: 'Nữ', note: 'Khuyên dùng'),
+    SouthernVoiceOption(id: 'Thục Đoan', gender: 'Nữ', note: 'Miền Nam · Mặc định'),
+    SouthernVoiceOption(id: 'Thùy Dung', gender: 'Nữ', note: 'Miền Nam'),
     SouthernVoiceOption(id: 'Thái Sơn', gender: 'Nam'),
-    SouthernVoiceOption(id: 'Thục Đoan', gender: 'Nữ'),
     SouthernVoiceOption(id: 'Minh Triết', gender: 'Nam'),
     SouthernVoiceOption(id: 'Mỹ Duyên', gender: 'Nữ'),
     SouthernVoiceOption(id: 'Đức Trí', gender: 'Nam'),
     SouthernVoiceOption(id: 'Kim Thanh', gender: 'Nữ'),
     SouthernVoiceOption(id: 'Adam', gender: 'Nam'),
   ];
+
+  /// Chuyển tên giọng tiếng Việt (vd: "Thục Đoan") thành tên thư mục an toàn ("thuc_doan").
+  static String slugForVoice(String voiceId) {
+    const replacements = {
+      'à': 'a', 'á': 'a', 'ả': 'a', 'ã': 'a', 'ạ': 'a',
+      'ă': 'a', 'ằ': 'a', 'ắ': 'a', 'ẳ': 'a', 'ẵ': 'a', 'ặ': 'a',
+      'â': 'a', 'ầ': 'a', 'ấ': 'a', 'ẩ': 'a', 'ẫ': 'a', 'ậ': 'a',
+      'è': 'e', 'é': 'e', 'ẻ': 'e', 'ẽ': 'e', 'ẹ': 'e',
+      'ê': 'e', 'ề': 'e', 'ế': 'e', 'ể': 'e', 'ễ': 'e', 'ệ': 'e',
+      'ì': 'i', 'í': 'i', 'ỉ': 'i', 'ĩ': 'i', 'ị': 'i',
+      'ò': 'o', 'ó': 'o', 'ỏ': 'o', 'õ': 'o', 'ọ': 'o',
+      'ô': 'o', 'ồ': 'o', 'ố': 'o', 'ổ': 'o', 'ỗ': 'o', 'ộ': 'o',
+      'ơ': 'o', 'ờ': 'o', 'ớ': 'o', 'ở': 'o', 'ỡ': 'o', 'ợ': 'o',
+      'ù': 'u', 'ú': 'u', 'ủ': 'u', 'ũ': 'u', 'ụ': 'u',
+      'ư': 'u', 'ừ': 'u', 'ứ': 'u', 'ử': 'u', 'ữ': 'u', 'ự': 'u',
+      'ỳ': 'y', 'ý': 'y', 'ỷ': 'y', 'ỹ': 'y', 'ỵ': 'y',
+      'đ': 'd',
+    };
+    final lower = voiceId.trim().toLowerCase();
+    final buffer = StringBuffer();
+    for (var i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      buffer.write(replacements[ch] ?? ch);
+    }
+    return buffer
+        .toString()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+  }
 }
 
 /// Bộ đọc **không phụ thuộc thiết bị** dùng máy chủ VieNeu-TTS (Neu-TTS) giọng Miền Nam.

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../default_bibles.dart';
 import '../models/book.dart';
 import '../models/prayer_request.dart';
 import '../models/reading_note.dart';
@@ -9,13 +10,15 @@ import '../models/small_group.dart';
 abstract final class MockData {
   static const List<String> bookCategories = [
     'Tất cả',
-    'Tĩnh nguyện',
     'Kinh Thánh',
+    'Tĩnh nguyện',
     'Đời sống',
     'Thần học',
   ];
 
   static const List<Book> books = [
+    DefaultBibles.bdhd2010,
+    DefaultBibles.nvb2002,
     Book(
       id: 'b1',
       title: 'Suối Nguồn Bình An',
@@ -38,7 +41,7 @@ abstract final class MockData {
     Book(
       id: 'b2',
       title: 'Hành Trình Đọc Sách Thi Thiên',
-      author: 'Ban Biên Tập Lời Sống',
+      author: 'Ban Biên Tập Thiên Thư',
       category: 'Kinh Thánh',
       description:
           'Hướng dẫn đọc chậm và cầu nguyện cùng những Thi Thiên quen thuộc qua từng mùa cảm xúc của đời sống đức tin.',

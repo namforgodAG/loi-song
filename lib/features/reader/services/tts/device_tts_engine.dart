@@ -4,7 +4,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'tts_engine.dart';
 
 /// Bộ đọc mặc định sử dụng giọng nói tiếng Việt (vi-VN) có sẵn trên thiết bị.
-class DeviceTtsEngine implements TtsEngine {
+class DeviceTtsEngine implements WordProgressTtsEngine {
   DeviceTtsEngine() : _tts = FlutterTts();
 
   final FlutterTts _tts;
@@ -20,6 +20,9 @@ class DeviceTtsEngine implements TtsEngine {
   ValueChanged<String>? onError;
 
   @override
+  TtsWordProgressCallback? onWordProgress;
+
+  @override
   Future<void> initialize() async {
     if (_initialized) return;
     try {
@@ -28,6 +31,9 @@ class DeviceTtsEngine implements TtsEngine {
       await _tts.setSpeechRate(0.5);
       _tts.setCompletionHandler(() => onParagraphComplete?.call());
       _tts.setErrorHandler((msg) => onError?.call(msg.toString()));
+      _tts.setProgressHandler((text, start, end, word) {
+        onWordProgress?.call(start, end);
+      });
       _initialized = true;
     } catch (e) {
       onError?.call('Thiết bị chưa hỗ trợ giọng đọc tiếng Việt: $e');

@@ -73,7 +73,7 @@ class _LoiSongAppState extends State<LoiSongApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Lời Sống',
+      title: 'Thiên Thư',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.fromMode(_themeMode),
       home: MainShell(

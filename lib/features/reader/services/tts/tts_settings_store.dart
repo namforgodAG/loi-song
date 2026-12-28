@@ -60,6 +60,7 @@ class TtsSettingsStore extends ChangeNotifier {
       case TtsProviderType.bundledOffline:
         return BundledAudioTtsEngine(
           bookId: bookId,
+          voiceId: _voiceId,
           fallbackEngine: DeviceTtsEngine(),
         );
       case TtsProviderType.neuTts:

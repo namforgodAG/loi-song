@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../mock/mock_data.dart';
@@ -37,6 +38,8 @@ class LibraryStore extends ChangeNotifier {
     required String category,
     String? contentText,
     String? epubAssetPath,
+    Uint8List? coverImageBytes,
+    String formatLabel = 'TXT',
   }) {
     final trimmedTitle = title.trim();
     final trimmedAuthor = author.trim().isEmpty
@@ -63,6 +66,9 @@ class LibraryStore extends ChangeNotifier {
       coverStartColor: colorPalette.$1,
       coverEndColor: colorPalette.$2,
       epubAssetPath: epubAssetPath,
+      coverImageBytes: coverImageBytes,
+      formatLabel: formatLabel,
+      sourceLabel: 'Nhập tay / Dán chữ',
       sampleParagraphs: paragraphs.isNotEmpty
           ? paragraphs
           : ['Đây là nội dung khởi đầu của cuốn sách "$trimmedTitle".'],
