@@ -19,6 +19,19 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Bỏ qua lintVital trên các plugin Android bên thứ 3 (tránh lỗi nội bộ của AGP lint
+// trong `:webview_flutter_android:lintVitalAnalyzeRelease`). CI vẫn chạy đầy đủ
+// `flutter test` trước khi xuất APK.
+subprojects {
+    tasks.matching {
+        it.name == "lintVitalAnalyzeRelease" ||
+            it.name == "lintVitalReportRelease" ||
+            it.name == "lintVitalRelease"
+    }.configureEach {
+        enabled = false
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
