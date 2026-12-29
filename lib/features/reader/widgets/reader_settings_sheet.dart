@@ -137,33 +137,67 @@ class ReaderSettingsSheet extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.sm),
 
-              // Cỡ chữ A- / A+
-              Row(
+              // Cỡ chữ A- / Slider / A+ (12..34)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Cỡ chữ', style: Theme.of(context).textTheme.bodyMedium),
-                  const Spacer(),
-                  _StepButton(
-                    label: 'A-',
-                    onTap: settings.fontSize <= 14
-                        ? null
-                        : () => onSettingsChanged(
-                            settings.copyWith(fontSize: settings.fontSize - 1),
-                          ),
+                  Row(
+                    children: [
+                      Text(
+                        'Cỡ chữ (hoặc chụm/tách 2 ngón)',
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${settings.fontSize.round()} px',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: palette.accent,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Text(
-                      settings.fontSize.round().toString(),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-                  _StepButton(
-                    label: 'A+',
-                    onTap: settings.fontSize >= 26
-                        ? null
-                        : () => onSettingsChanged(
-                            settings.copyWith(fontSize: settings.fontSize + 1),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      _StepButton(
+                        label: 'A-',
+                        onTap: settings.fontSize <= 12
+                            ? null
+                            : () => onSettingsChanged(
+                                settings.copyWith(
+                                  fontSize: (settings.fontSize - 1).clamp(
+                                    12.0,
+                                    34.0,
+                                  ),
+                                ),
+                              ),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: settings.fontSize.clamp(12.0, 34.0),
+                          min: 12,
+                          max: 34,
+                          divisions: 22,
+                          onChanged: (value) => onSettingsChanged(
+                            settings.copyWith(fontSize: value),
                           ),
+                        ),
+                      ),
+                      _StepButton(
+                        label: 'A+',
+                        onTap: settings.fontSize >= 34
+                            ? null
+                            : () => onSettingsChanged(
+                                settings.copyWith(
+                                  fontSize: (settings.fontSize + 1).clamp(
+                                    12.0,
+                                    34.0,
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ],
                   ),
                 ],
               ),

@@ -393,17 +393,35 @@ class EpubParser {
         if (n is XmlText) {
           buf.write(n.value);
         } else if (n is XmlElement) {
+          final tag = n.name.local.toLowerCase();
           final role = (n.getAttribute('role') ?? '').toLowerCase();
           final cls = (n.getAttribute('class') ?? '').toLowerCase();
           final epubType = _epubTypeOf(n);
-          if (role.contains('backlink') ||
+          if (tag == 'script' ||
+              tag == 'style' ||
+              role.contains('backlink') ||
               epubType.contains('backlink') ||
               cls.contains('backlink')) {
             return;
           }
           final t = n.innerText.trim();
-          if (n.name.local.toLowerCase() == 'a' &&
-              (t == '↩' || t == '↑' || t == '↵' || t == '[↩]')) {
+          if (tag == 'a' && (t == '↩' || t == '↑' || t == '↵' || t == '[↩]')) {
+            return;
+          }
+          if (tag == 'b' || tag == 'strong') {
+            buf.write('<b>');
+            for (final c in n.children) {
+              walk(c);
+            }
+            buf.write('</b>');
+            return;
+          }
+          if (tag == 'i' || tag == 'em') {
+            buf.write('<i>');
+            for (final c in n.children) {
+              walk(c);
+            }
+            buf.write('</i>');
             return;
           }
           for (final c in n.children) {
@@ -417,6 +435,8 @@ class EpubParser {
           .toString()
           .replaceAll(RegExp(r'[↩↑↵]'), ' ')
           .replaceAll(RegExp(r'\s+'), ' ')
+          .replaceAll(RegExp(r'<b>\s*</b>'), '')
+          .replaceAll(RegExp(r'<i>\s*</i>'), '')
           .trim();
     }
 
@@ -1072,7 +1092,7 @@ class EpubParser {
         }
         return [
           InlineSpanRun(
-            text: ' $marker',
+            text: marker,
             isBold: true,
             isItalic: isItalic,
             footnoteId: resolved.$1,
@@ -1138,7 +1158,63 @@ class EpubParser {
         );
       }
     }
-    return runs;
+    return _normalizeFootnoteSpacing(runs);
+  }
+
+  /// Bảo đảm số chú thích luôn **sát vào chữ trước đó** và **chỉ có đúng 1 khoảng trắng phía sau**.
+  static List<InlineSpanRun> _normalizeFootnoteSpacing(
+    List<InlineSpanRun> raw,
+  ) {
+    if (raw.isEmpty || !raw.any((r) => r.footnoteId != null)) return raw;
+    final out = List<InlineSpanRun>.of(raw);
+    for (var i = 0; i < out.length; i++) {
+      if (out[i].footnoteId == null) continue;
+      // 1) Xoá khoảng trắng dư ngay trước số chú thích để sát vào chữ trước.
+      for (var p = i - 1; p >= 0; p--) {
+        if (out[p].footnoteId != null) break;
+        final trimmed = out[p].text.replaceFirst(RegExp(r'[ \t\u00A0]+$'), '');
+        if (trimmed != out[p].text) {
+          out[p] = InlineSpanRun(
+            text: trimmed,
+            isBold: out[p].isBold,
+            isItalic: out[p].isItalic,
+          );
+        }
+        if (trimmed.isNotEmpty) break;
+      }
+      // 2) Sau số chú thích: luôn rút gọn hoặc chèn đúng 1 khoảng trắng.
+      var foundNext = false;
+      for (var n = i + 1; n < out.length; n++) {
+        if (out[n].text.isEmpty) continue;
+        if (out[n].footnoteId != null) {
+          foundNext = true;
+          break;
+        }
+        final t = out[n].text;
+        if (t.startsWith('\n')) {
+          foundNext = true;
+          break;
+        }
+        final cleaned = t.replaceFirst(RegExp(r'^[ \t\u00A0]+'), '');
+        if (cleaned.isEmpty) {
+          out[n] = InlineSpanRun(
+            text: ' ',
+            isBold: out[n].isBold,
+            isItalic: out[n].isItalic,
+          );
+        } else {
+          out[n] = InlineSpanRun(
+            text: ' $cleaned',
+            isBold: out[n].isBold,
+            isItalic: out[n].isItalic,
+          );
+        }
+        foundNext = true;
+        break;
+      }
+      if (!foundNext) continue;
+    }
+    return out.where((r) => r.text.isNotEmpty).toList();
   }
 
   static void _collectBlocksFallback({

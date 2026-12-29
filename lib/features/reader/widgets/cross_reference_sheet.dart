@@ -199,13 +199,17 @@ class CrossLibraryResultsSheet extends StatelessWidget {
     required this.webLinks,
     required this.allBooks,
     required this.onOpenBook,
+    this.currentBookResults = const [],
+    this.onJumpToCurrentChapter,
   });
 
   final String phrase;
+  final List<CrossReference> currentBookResults;
   final List<CrossReference> libraryResults;
   final List<CrossReference> webLinks;
   final List<Book> allBooks;
   final void Function(Book targetBook, int chapterIndex) onOpenBook;
+  final ValueChanged<int>? onJumpToCurrentChapter;
 
   Book? _findBook(String? id) {
     if (id == null) return null;
@@ -289,8 +293,76 @@ class CrossLibraryResultsSheet extends StatelessWidget {
               Expanded(
                 child: ListView(
                   children: [
+                    if (currentBookResults.isNotEmpty) ...[
+                      Text(
+                        'Trong sách này (${currentBookResults.length})',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: AppSpacing.xs),
+                      for (final ref in currentBookResults)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: palette.background,
+                              borderRadius: BorderRadius.circular(
+                                AppSpacing.radiusSm,
+                              ),
+                              border: Border.all(
+                                color: palette.accent.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  ref.title,
+                                  style: Theme.of(context).textTheme.bodyMedium
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                Text(
+                                  ref.sourceLabel,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  ref.excerpt,
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: palette.textPrimary,
+                                        height: 1.5,
+                                      ),
+                                ),
+                                if (onJumpToCurrentChapter != null) ...[
+                                  const SizedBox(height: 4),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      onPressed: () {
+                                        Navigator.pop(context);
+                                        onJumpToCurrentChapter!(
+                                          ref.targetChapterIndex,
+                                        );
+                                      },
+                                      icon: const Icon(
+                                        Icons.arrow_forward_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Đến chương đó'),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: AppSpacing.sm),
+                    ],
                     Text(
-                      'Trong tất cả sách thư viện (${libraryResults.length})',
+                      'Các sách khác trong thư viện (${libraryResults.length})',
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                     const SizedBox(height: AppSpacing.xs),

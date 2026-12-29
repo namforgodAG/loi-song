@@ -1,13 +1,73 @@
 import '../../../data/models/book.dart';
 import '../models/cross_reference.dart';
+import '../models/epub_document.dart';
 import 'epub_parser.dart';
 
 /// Công cụ **tham chiếu chéo toàn thư viện**:
-/// - Quét TẤT CẢ các sách hiện có trong thư viện (sách mẫu + sách người dùng đã nhập).
+/// - Quét **nội dung trong chính cuốn sách đang mở** (mọi chương).
+/// - Quét **TẤT CẢ các sách khác** hiện có trong thư viện (sách mẫu + sách người dùng đã nhập).
 /// - Tìm đoạn văn trùng khớp cụm từ bôi đen (không phân biệt hoa/thường & hỗ trợ tìm theo từ khoá).
-/// - Sinh các liên kết tra cứu Internet an toàn (Google, Kinh Thánh trực tuyến, Wikipedia tiếng Việt).
+/// - Sinh các liên kết tra cứu Internet an toàn (NVB 2002, BĐHĐ 2010, Google, Wikipedia tiếng Việt).
 class CrossLibrarySearch {
   static final Map<String, List<_IndexedChapter>> _cache = {};
+
+  /// Tìm các đoạn liên quan tới [phrase] **bên trong chính cuốn sách đang mở**.
+  static List<CrossReference> searchCurrentDocument({
+    required String phrase,
+    required EpubDocument document,
+    required String bookId,
+    required String bookTitle,
+    int maxResults = 8,
+  }) {
+    final query = phrase.trim();
+    if (query.isEmpty || document.chapters.isEmpty) return const [];
+
+    final queryLower = query.toLowerCase();
+    final keywords = queryLower
+        .split(RegExp(r'[\s,.;:!?“”"()]+'))
+        .where((w) => w.length >= 2)
+        .toSet();
+
+    final scored = <(int score, CrossReference ref)>[];
+    for (final ch in document.chapters) {
+      for (final b in ch.blocks) {
+        final para = b.plainText;
+        if (para.isEmpty) continue;
+        final paraLower = para.toLowerCase();
+        var score = 0;
+        if (paraLower.contains(queryLower)) {
+          score += 100;
+        } else if (keywords.isNotEmpty) {
+          var matchedWords = 0;
+          for (final kw in keywords) {
+            if (paraLower.contains(kw)) matchedWords++;
+          }
+          if (matchedWords >= 2 || (keywords.length == 1 && matchedWords == 1)) {
+            score += matchedWords * 15;
+          }
+        }
+        if (score > 0) {
+          final snippet = para.length > 210 ? '${para.substring(0, 210)}…' : para;
+          scored.add((
+            score,
+            CrossReference(
+              id: 'self_${bookId}_${ch.index}_${scored.length}',
+              keyword: query,
+              type: CrossReferenceType.book,
+              title: ch.title,
+              sourceLabel: 'Trong sách này · $bookTitle',
+              excerpt: '“$snippet”',
+              targetBookId: bookId,
+              targetChapterIndex: ch.index,
+            ),
+          ));
+        }
+      }
+    }
+
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored.take(maxResults).map((e) => e.$2).toList();
+  }
 
   /// Tìm mọi tham chiếu liên quan tới [phrase] trên tất cả các sách trong [libraryBooks].
   static List<CrossReference> searchLibrary({

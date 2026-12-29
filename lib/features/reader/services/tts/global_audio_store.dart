@@ -114,16 +114,25 @@ class GlobalAudioStore extends ChangeNotifier {
   void _wireChapterAutoAdvance() {
     final ctrl = _controller;
     if (ctrl == null) return;
+    ctrl.autoAdvanceChapter = true;
     ctrl.onChapterComplete = () async {
       final doc = _activeDocument;
-      if (doc == null || _activeChapterIndex + 1 >= doc.chapters.length) {
-        return false;
+      if (doc == null) return false;
+      var nextIdx = _activeChapterIndex + 1;
+      while (nextIdx < doc.chapters.length) {
+        final hasReadable = doc.chapters[nextIdx].blocks.any(
+          (b) => b.type != EpubBlockType.image && b.plainText.isNotEmpty,
+        );
+        if (hasReadable) {
+          _activeChapterIndex = nextIdx;
+          _syncChapterToController();
+          notifyListeners();
+          await ctrl.playAt(0);
+          return true;
+        }
+        nextIdx++;
       }
-      _activeChapterIndex++;
-      _syncChapterToController();
-      notifyListeners();
-      await ctrl.playAt(0);
-      return true;
+      return false;
     };
   }
 

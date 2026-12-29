@@ -223,16 +223,43 @@ class TtsController extends ChangeNotifier {
   }
 
   /// Bắt đầu nghe ngay từ một đoạn văn cụ thể ("Nghe từ đây" kiểu Lazibook).
-  Future<void> playBlockById(String blockId) async {
+  Future<void> playBlockById(String blockId, {int charOffset = 0}) async {
     final idx = _readableBlocks.indexWhere((b) => b.id == blockId);
     if (idx >= 0) {
-      await playAt(idx);
+      await playAt(idx, charOffset: charOffset);
     } else if (_readableBlocks.isNotEmpty) {
       await playAt(0);
     }
   }
 
-  Future<void> playAt(int index) async {
+  /// Tìm đoạn khớp với văn bản được chạm/chọn (bỏ qua khác biệt khoảng trắng) và đọc ngay từ vị trí đó.
+  Future<bool> playMatchingText(String query, {int charOffset = 0}) async {
+    String norm(String s) =>
+        s.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+    final q = norm(query);
+    if (q.isEmpty || _readableBlocks.isEmpty) return false;
+    final probe = q.length > 36 ? q.substring(0, 36) : q;
+
+    var hit = _readableBlocks.indexWhere((b) => norm(b.plainText).contains(probe));
+    if (hit < 0 && q.length > 14) {
+      final shortProbe = q.substring(0, 14);
+      hit = _readableBlocks.indexWhere(
+        (b) => norm(b.plainText).contains(shortProbe),
+      );
+    }
+    if (hit < 0) return false;
+
+    final raw = _readableBlocks[hit].plainText;
+    final safeOffset = charOffset > 0
+        ? charOffset.clamp(0, (raw.length - 1).clamp(0, raw.length))
+        : 0;
+    await playAt(hit, charOffset: safeOffset);
+    return true;
+  }
+
+  int _blockCharOffset = 0;
+
+  Future<void> playAt(int index, {int charOffset = 0}) async {
     if (_readableBlocks.isEmpty) return;
     final safeIndex = index.clamp(0, _readableBlocks.length - 1);
     _currentIndex = safeIndex;
@@ -241,8 +268,23 @@ class TtsController extends ChangeNotifier {
     _lastError = null;
     _receivedNativeWordEvent = false;
     final block = _readableBlocks[_currentIndex];
+    final fullText = block.plainText;
+
+    // Nếu người dùng bấm/chọn giữa đoạn văn -> lùi về đầu từ gần nhất và đọc từ đúng chỗ đó.
+    var startOffset = charOffset.clamp(0, fullText.length);
+    if (startOffset > 0 && startOffset < fullText.length) {
+      while (startOffset > 0 &&
+          !RegExp(r'\s').hasMatch(fullText[startOffset - 1])) {
+        startOffset--;
+      }
+    }
+    if (startOffset >= fullText.length) startOffset = 0;
+    _blockCharOffset = startOffset;
+
+    final spokenSource =
+        startOffset > 0 ? fullText.substring(startOffset) : fullText;
     final normalized = BibleReferenceTtsNormalizer.normalizeWithSpans(
-      block.plainText,
+      spokenSource,
     );
     _normalized = normalized;
     _startWordTracker(normalized);
@@ -383,8 +425,8 @@ class TtsController extends ChangeNotifier {
     _receivedNativeWordEvent = true;
     _stopWordTimer();
     final mapped = _normalized?.mapToDisplayRange(start, end) ?? (start, end);
-    _activeWordStart = mapped.$1;
-    _activeWordEnd = mapped.$2;
+    _activeWordStart = mapped.$1 + _blockCharOffset;
+    _activeWordEnd = mapped.$2 + _blockCharOffset;
     _syncBackground();
     notifyListeners();
   }
@@ -392,9 +434,10 @@ class TtsController extends ChangeNotifier {
   void _startWordTracker(NormalizedTtsResult normalized) {
     _stopWordTimer();
     final matches = RegExp(r'\S+').allMatches(normalized.spokenText);
-    _wordSpans = matches
-        .map((m) => normalized.mapToDisplayRange(m.start, m.end))
-        .toList();
+    _wordSpans = matches.map((m) {
+      final mapped = normalized.mapToDisplayRange(m.start, m.end);
+      return (mapped.$1 + _blockCharOffset, mapped.$2 + _blockCharOffset);
+    }).toList();
     _wordCursor = 0;
     if (_wordSpans.isNotEmpty) {
       _activeWordStart = _wordSpans.first.$1;
@@ -441,6 +484,7 @@ class TtsController extends ChangeNotifier {
     _activeWordEnd = null;
     _wordSpans = const [];
     _wordCursor = 0;
+    _blockCharOffset = 0;
   }
 
   void _syncBackground() {

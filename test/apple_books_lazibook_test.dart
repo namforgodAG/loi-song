@@ -405,5 +405,105 @@ void main() {
         offlineService.dispose();
       },
     );
+
+    test(
+      'playBlockById(charOffset) và playMatchingText đọc từ đúng chữ giữa đoạn và giữ offset bôi đen chuẩn',
+      () async {
+        final engine = _FakeLazibookEngine();
+        final ctrl = TtsController(engine: engine);
+        const fullText = 'Xin chào anh chị em trong hội thánh hôm nay.';
+        ctrl.setChapterBlocks(const [
+          EpubBlock(
+            id: 'p_long',
+            type: EpubBlockType.paragraph,
+            runs: [InlineSpanRun(text: fullText)],
+          ),
+        ]);
+
+        final startIdx = fullText.indexOf('trong');
+        await ctrl.playBlockById('p_long', charOffset: startIdx);
+        expect(engine.spoken.last, 'trong hội thánh hôm nay.');
+        final range = ctrl.activeWordRange;
+        expect(range, isNotNull);
+        expect(fullText.substring(range!.$1, range.$2), 'trong');
+
+        // Thử playMatchingText với khoảng trắng khác nhau
+        final ok = await ctrl.playMatchingText(
+          'Xin   chào anh chị em trong hội thánh hôm nay.',
+          charOffset: fullText.indexOf('hôm'),
+        );
+        expect(ok, isTrue);
+        expect(engine.spoken.last, 'hôm nay.');
+        final r2 = ctrl.activeWordRange;
+        expect(r2, isNotNull);
+        expect(fullText.substring(r2!.$1, r2.$2), 'hôm');
+
+        ctrl.dispose();
+      },
+    );
+
+    test(
+      'GlobalAudioStore tự bỏ qua chương trống/chỉ có ảnh để nghe xuyên suốt cả quyển sách',
+      () async {
+        final ttsSettings = TtsSettingsStore();
+        final audioStore = GlobalAudioStore(ttsSettingsStore: ttsSettings);
+        final fakeEngine = _FakeLazibookEngine();
+        const doc = EpubDocument(
+          title: 'Sách 3 chương có trang trắng',
+          author: 'Thiên Thư',
+          chapters: [
+            EpubChapter(
+              index: 0,
+              title: 'Chương 1',
+              href: 'c1.xhtml',
+              blocks: [
+                EpubBlock(
+                  id: 'b1',
+                  type: EpubBlockType.paragraph,
+                  runs: [InlineSpanRun(text: 'Nội dung chương một.')],
+                ),
+              ],
+            ),
+            EpubChapter(
+              index: 1,
+              title: 'Trang minh hoạ',
+              href: 'c2.xhtml',
+              blocks: [
+                EpubBlock(id: 'img1', type: EpubBlockType.image),
+              ],
+            ),
+            EpubChapter(
+              index: 2,
+              title: 'Chương 3',
+              href: 'c3.xhtml',
+              blocks: [
+                EpubBlock(
+                  id: 'b3',
+                  type: EpubBlockType.paragraph,
+                  runs: [InlineSpanRun(text: 'Nội dung chương ba.')],
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final ctrl = audioStore.attachSession(
+          book: _sampleBook(),
+          document: doc,
+          chapterIndex: 0,
+          overrideEngine: fakeEngine,
+        );
+        await ctrl.playAt(0);
+        fakeEngine.simulateComplete();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(audioStore.activeChapterIndex, 2);
+        expect(ctrl.activeBlockId, 'b3');
+        expect(fakeEngine.spoken.last, 'Nội dung chương ba.');
+
+        audioStore.dispose();
+        ttsSettings.dispose();
+      },
+    );
   });
 }

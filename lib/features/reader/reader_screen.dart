@@ -25,6 +25,7 @@ import 'services/tts/tts_settings_store.dart';
 import 'widgets/cross_reference_sheet.dart';
 import 'widgets/original_document_view.dart';
 import 'widgets/page_curl_view.dart';
+import 'widgets/quote_share_sheet.dart';
 import 'widgets/reader_settings_sheet.dart';
 import 'widgets/reader_toc_sheet.dart';
 import 'widgets/transparent_footnote_dialog.dart';
@@ -80,6 +81,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
   int _pageIndex = 0;
   int _webPageIndex = 0;
   int _webTotalPages = 1;
+  bool _webStartAtLastPage = false;
   List<ReaderBookmark> _bookmarks = [];
   Map<String, ReaderHighlight> _highlights = {};
 
@@ -93,6 +95,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String _pagesKey = '';
 
   String _lastVoiceSignature = '';
+
+  // Theo dõi 2 ngón tay để phóng to / thu nhỏ cỡ chữ mượt ở chế độ Êm (không xung đột cuộn 1 ngón).
+  final Map<int, Offset> _activePointers = {};
+  double? _pinchStartDistance;
+  double _pinchStartFontSize = 17.5;
 
   List<Book> get _allLibraryBooks =>
       widget.libraryStore?.books ?? MockData.books;
@@ -160,13 +167,52 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   Future<bool> _handleAutoNextChapter() async {
     final doc = _document;
-    if (doc == null || _chapterIndex + 1 >= doc.chapters.length) {
-      return false;
+    if (doc == null) return false;
+    var next = _chapterIndex + 1;
+    while (next < doc.chapters.length) {
+      final hasReadable = doc.chapters[next].blocks.any(
+        (b) => b.type != EpubBlockType.image && b.plainText.isNotEmpty,
+      );
+      if (hasReadable) {
+        _jumpToChapter(next);
+        await _ttsController.playAt(0);
+        return true;
+      }
+      next++;
     }
-    final next = _chapterIndex + 1;
-    _jumpToChapter(next);
-    await _ttsController.playAt(0);
-    return true;
+    return false;
+  }
+
+  void _handlePointerDown(PointerDownEvent e) {
+    _activePointers[e.pointer] = e.position;
+    if (_activePointers.length == 2) {
+      final pts = _activePointers.values.toList();
+      _pinchStartDistance = (pts[0] - pts[1]).distance;
+      _pinchStartFontSize = _settings.fontSize;
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent e) {
+    if (!_activePointers.containsKey(e.pointer)) return;
+    _activePointers[e.pointer] = e.position;
+    if (_activePointers.length == 2 &&
+        _pinchStartDistance != null &&
+        _pinchStartDistance! > 24) {
+      final pts = _activePointers.values.toList();
+      final dist = (pts[0] - pts[1]).distance;
+      final scale = dist / _pinchStartDistance!;
+      final nextSize = (_pinchStartFontSize * scale).clamp(12.0, 34.0);
+      if ((nextSize - _settings.fontSize).abs() >= 0.4) {
+        _updateSettings(_settings.copyWith(fontSize: nextSize));
+      }
+    }
+  }
+
+  void _handlePointerUpOrCancel(PointerEvent e) {
+    _activePointers.remove(e.pointer);
+    if (_activePointers.length < 2) {
+      _pinchStartDistance = null;
+    }
   }
 
   void _handleVoiceSettingsChanged() {
@@ -275,6 +321,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     });
   }
 
+  double get _footnotePopupFontSize =>
+      (_settings.fontSize * 0.85).clamp(11.0, 28.0);
+
   /// Bấm vào số chú thích → pop-up kính mờ ngay tại chỗ, không nhảy trang.
   void _showFootnote(EpubBlock block, String footnoteId) {
     String? content;
@@ -291,7 +340,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       context,
       content: content,
       fontFamily: _settings.fontFamily.fontName,
-      fontSize: (_settings.fontSize - 1).clamp(13.5, 19.0),
+      fontSize: _footnotePopupFontSize,
     );
   }
 
@@ -540,7 +589,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     );
   }
 
-  void _jumpToChapter(int index) {
+  void _jumpToChapter(int index, {bool startAtLastPage = false}) {
     final doc = _document;
     if (doc == null || index < 0 || index >= doc.chapters.length) return;
     final targetPage = _firstPageOfChapter(index);
@@ -548,6 +597,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _chapterIndex = index;
       _pageIndex = targetPage;
       _webPageIndex = 0;
+      _webStartAtLastPage = startAtLastPage;
     });
     _syncChapterBlocks(index);
     _saveCurrentPosition(index);
@@ -701,6 +751,14 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (clean.isEmpty) return;
     final palette = context.palette;
     final allBooks = _allLibraryBooks;
+    final currentBookResults = _document == null
+        ? const <CrossReference>[]
+        : CrossLibrarySearch.searchCurrentDocument(
+            phrase: clean,
+            document: _document!,
+            bookId: widget.book.id,
+            bookTitle: widget.book.title,
+          );
     final libraryResults = CrossLibrarySearch.searchLibrary(
       phrase: clean,
       libraryBooks: allBooks,
@@ -719,10 +777,39 @@ class _ReaderScreenState extends State<ReaderScreen> {
       ),
       builder: (_) => CrossLibraryResultsSheet(
         phrase: clean,
+        currentBookResults: currentBookResults,
         libraryResults: libraryResults,
         webLinks: webLinks,
         allBooks: allBooks,
+        onJumpToCurrentChapter: _jumpToChapter,
         onOpenBook: _openTargetBook,
+      ),
+    );
+  }
+
+  void _openQuoteShareSheet(String quote) {
+    final clean = quote.trim();
+    if (clean.isEmpty) return;
+    final palette = context.palette;
+    final chapterTitle =
+        _document?.chapters[_chapterIndex].title ?? 'Chương ${_chapterIndex + 1}';
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppSpacing.radiusLg),
+        ),
+      ),
+      builder: (_) => QuoteShareSheet(
+        quote: clean,
+        bookTitle: widget.book.title,
+        author: widget.book.author,
+        chapterTitle: chapterTitle,
+        fontFamily: _settings.fontFamily.fontName,
+        communityStore: widget.communityStore,
+        onQuoteSentToGroup: widget.onQuoteSentToGroup,
       ),
     );
   }
@@ -873,10 +960,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 child: FilledButton.tonalIcon(
                   onPressed: () {
                     Navigator.pop(context);
-                    _ttsController.playBlockById(block.id);
+                    _ttsController.playBlockById(
+                      block.id,
+                      charOffset: effStart ?? 0,
+                    );
                   },
                   icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
-                  label: const Text('Nghe từ đoạn này (Lazibook)'),
+                  label: Text(
+                    effStart != null && effStart > 0
+                        ? 'Nghe từ cụm chữ đã chọn'
+                        : 'Nghe từ đoạn này',
+                  ),
                 ),
               ),
               const SizedBox(height: AppSpacing.xs),
@@ -889,6 +983,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   },
                   icon: const Icon(Icons.auto_stories_outlined, size: 18),
                   label: const Text('Tham chiếu chéo toàn thư viện & Internet'),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _openQuoteShareSheet(phraseText ?? block.plainText);
+                  },
+                  icon: const Icon(Icons.format_quote_rounded, size: 18),
+                  label: const Text('Tạo trích dẫn (Nhóm / MXH / Obsidian)'),
                 ),
               ),
               if (widget.communityStore != null) ...[
@@ -1093,18 +1199,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
               topPadding: MediaQuery.paddingOf(context).top + 64,
               bottomPadding: _ttsController.isVisible ? 205 : 132,
               horizontalPadding: horizontalPad,
+              fontSize: _settings.fontSize,
+              lineHeight: _settings.lineHeight,
               textAlignCss: _settings.textAlign.cssValue,
               backgroundColorCss: _cssHex(palette.background),
               textColorCss: _cssHex(palette.textPrimary),
               accentColorCss: _cssHex(palette.accent),
+              isDark: widget.currentThemeMode == ReadingThemeMode.dark,
               isPaged: isPagedLayout,
+              startAtLastPage: _webStartAtLastPage,
+              isListeningMode: _ttsController.isVisible,
+              activeBlockText: _ttsController.isVisible
+                  ? _ttsController.activeBlockText
+                  : null,
+              activeWordRange: _ttsController.isVisible
+                  ? _ttsController.activeWordRange
+                  : null,
               footnotes: _document?.allFootnotes ?? const {},
               onFootnoteTap: (marker, content) => showTransparentFootnote(
                 context,
                 content: content,
                 fontFamily: _settings.fontFamily.fontName,
-                fontSize: (_settings.fontSize - 1).clamp(13.5, 19.0),
+                fontSize: _footnotePopupFontSize,
               ),
+              onCrossRefRequested: _openCrossLibrarySearch,
+              onQuoteRequested: _openQuoteShareSheet,
+              onRequestNextChapter: () {
+                final doc = _document;
+                if (doc != null && _chapterIndex + 1 < doc.chapters.length) {
+                  _jumpToChapter(_chapterIndex + 1);
+                }
+              },
+              onRequestPrevChapter: () {
+                if (_chapterIndex > 0) {
+                  _jumpToChapter(_chapterIndex - 1, startAtLastPage: true);
+                }
+              },
               onPageChanged: (page, total) {
                 if (mounted &&
                     (page != _webPageIndex || total != _webTotalPages)) {
@@ -1114,109 +1244,137 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   });
                 }
               },
-              onSpeakTextRequested: (text) {
-                final blocks = _document?.chapters[_chapterIndex].blocks ?? [];
-                final hit = blocks.indexWhere(
-                  (b) => b.plainText.contains(
-                    text.substring(0, text.length.clamp(0, 24)),
-                  ),
+              onSpeakAtRequested: (text, charOffset) async {
+                final ok = await _ttsController.playMatchingText(
+                  text,
+                  charOffset: charOffset,
                 );
-                if (hit >= 0) {
-                  _ttsController.playBlockById(blocks[hit].id);
-                } else {
-                  _ttsController.openAndTogglePlay();
+                if (!ok) {
+                  await _ttsController.openAndTogglePlay();
                 }
               },
+              onFontSizePinched: (newSize) => _updateSettings(
+                _settings.copyWith(fontSize: newSize.clamp(12.0, 34.0)),
+              ),
               onTapToggleChrome: () =>
                   setState(() => _showChrome = !_showChrome),
             )
           else if (_document != null && _document!.chapters.isNotEmpty)
-            GestureDetector(
+            Listener(
               behavior: HitTestBehavior.translucent,
-              onTap: () => setState(() => _showChrome = !_showChrome),
-              child: isPagedActive && pages.isNotEmpty
-                  ? BookPageTurnView(
-                      controller: _pageController,
-                      itemCount: pages.length,
-                      onTapCenter: () =>
-                          setState(() => _showChrome = !_showChrome),
-                      onPageChanged: _handlePageChanged,
-                      itemBuilder: (context, index) {
-                        final bookPage = pages[index];
-                        final baseChapter =
-                            _document!.chapters[bookPage.chapterIndex];
-                        final pageChapter = EpubChapter(
-                          index: baseChapter.index,
-                          title: baseChapter.title,
-                          href: baseChapter.href,
-                          blocks: bookPage.blocks,
-                        );
-                        return _ChapterContentView(
-                          chapter: pageChapter,
-                          settings: _settings,
-                          horizontalPadding: horizontalPad,
-                          highlights: _highlights,
-                          activeTtsBlockId: _ttsController.activeBlockId,
-                          activeWordRange: _ttsController.activeWordRange,
-                          keyForBlock: _keyForBlock,
-                          onBlockTap: _openHighlightSheet,
-                          onFootnoteTap: _showFootnote,
-                          onPhraseHighlight: (block, text, start, end) =>
-                              _openHighlightSheet(
-                                block,
-                                selectedText: text,
-                                startOffset: start,
-                                endOffset: end,
-                              ),
-                          onPhraseCrossRef: _openCrossLibrarySearch,
-                          onCrossRefTap: _openCrossReference,
-                          bottomPadding: _ttsController.isVisible ? 205 : 135,
-                          footer: Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Center(
-                              child: Text(
-                                'Trang ${bookPage.pageInChapter + 1}/${bookPage.pagesInChapter} · ${baseChapter.title}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      color: palette.textSecondary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+              onPointerDown: _handlePointerDown,
+              onPointerMove: _handlePointerMove,
+              onPointerUp: _handlePointerUpOrCancel,
+              onPointerCancel: _handlePointerUpOrCancel,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => setState(() => _showChrome = !_showChrome),
+                child: isPagedActive && pages.isNotEmpty
+                    ? BookPageTurnView(
+                        controller: _pageController,
+                        itemCount: pages.length,
+                        onTapCenter: () =>
+                            setState(() => _showChrome = !_showChrome),
+                        onPageChanged: _handlePageChanged,
+                        itemBuilder: (context, index) {
+                          final bookPage = pages[index];
+                          final baseChapter =
+                              _document!.chapters[bookPage.chapterIndex];
+                          final pageChapter = EpubChapter(
+                            index: baseChapter.index,
+                            title: baseChapter.title,
+                            href: baseChapter.href,
+                            blocks: bookPage.blocks,
+                          );
+                          return _ChapterContentView(
+                            chapter: pageChapter,
+                            settings: _settings,
+                            horizontalPadding: horizontalPad,
+                            highlights: _highlights,
+                            activeTtsBlockId: _ttsController.activeBlockId,
+                            activeWordRange: _ttsController.activeWordRange,
+                            keyForBlock: _keyForBlock,
+                            onBlockTap: (block) {
+                              if (_ttsController.isVisible) {
+                                _ttsController.playBlockById(block.id);
+                              } else {
+                                _openHighlightSheet(block);
+                              }
+                            },
+                            onSpeakFromOffset: (block, offset) =>
+                                _ttsController.playBlockById(
+                                  block.id,
+                                  charOffset: offset,
+                                ),
+                            onFootnoteTap: _showFootnote,
+                            onPhraseHighlight: (block, text, start, end) =>
+                                _openHighlightSheet(
+                                  block,
+                                  selectedText: text,
+                                  startOffset: start,
+                                  endOffset: end,
+                                ),
+                            onPhraseCrossRef: _openCrossLibrarySearch,
+                        onPhraseQuote: _openQuoteShareSheet,
+                            onCrossRefTap: _openCrossReference,
+                            bottomPadding: _ttsController.isVisible ? 205 : 135,
+                            footer: Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Center(
+                                child: Text(
+                                  'Trang ${bookPage.pageInChapter + 1}/${bookPage.pagesInChapter} · ${baseChapter.title}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        color: palette.textSecondary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
-                    )
-                  : _ChapterContentView(
-                      scrollController: _scrollController,
-                      chapter: _document!.chapters[_chapterIndex],
-                      settings: _settings,
-                      horizontalPadding: horizontalPad,
-                      highlights: _highlights,
-                      activeTtsBlockId: _ttsController.activeBlockId,
-                      activeWordRange: _ttsController.activeWordRange,
-                      keyForBlock: _keyForBlock,
-                      onBlockTap: _openHighlightSheet,
-                      onFootnoteTap: _showFootnote,
-                      onPhraseHighlight: (block, text, start, end) =>
-                          _openHighlightSheet(
-                            block,
-                            selectedText: text,
-                            startOffset: start,
-                            endOffset: end,
-                          ),
-                      onPhraseCrossRef: _openCrossLibrarySearch,
-                      onCrossRefTap: _openCrossReference,
-                      bottomPadding: _ttsController.isVisible ? 205 : 135,
-                      footer: _ChapterFooterNav(
-                        hasPrev: _chapterIndex > 0,
-                        hasNext: _chapterIndex < _document!.chapters.length - 1,
-                        onPrev: () => _jumpToChapter(_chapterIndex - 1),
-                        onNext: () => _jumpToChapter(_chapterIndex + 1),
+                          );
+                        },
+                      )
+                    : _ChapterContentView(
+                        scrollController: _scrollController,
+                        chapter: _document!.chapters[_chapterIndex],
+                        settings: _settings,
+                        horizontalPadding: horizontalPad,
+                        highlights: _highlights,
+                        activeTtsBlockId: _ttsController.activeBlockId,
+                        activeWordRange: _ttsController.activeWordRange,
+                        keyForBlock: _keyForBlock,
+                        onBlockTap: (block) {
+                          if (_ttsController.isVisible) {
+                            _ttsController.playBlockById(block.id);
+                          } else {
+                            _openHighlightSheet(block);
+                          }
+                        },
+                        onSpeakFromOffset: (block, offset) => _ttsController
+                            .playBlockById(block.id, charOffset: offset),
+                        onFootnoteTap: _showFootnote,
+                        onPhraseHighlight: (block, text, start, end) =>
+                            _openHighlightSheet(
+                              block,
+                              selectedText: text,
+                              startOffset: start,
+                              endOffset: end,
+                            ),
+                        onPhraseCrossRef: _openCrossLibrarySearch,
+                        onPhraseQuote: _openQuoteShareSheet,
+                        onCrossRefTap: _openCrossReference,
+                        bottomPadding: _ttsController.isVisible ? 205 : 135,
+                        footer: _ChapterFooterNav(
+                          hasPrev: _chapterIndex > 0,
+                          hasNext:
+                              _chapterIndex < _document!.chapters.length - 1,
+                          onPrev: () => _jumpToChapter(_chapterIndex - 1),
+                          onNext: () => _jumpToChapter(_chapterIndex + 1),
+                        ),
                       ),
-                    ),
+              ),
             ),
 
           // Thanh công cụ trên cùng
@@ -1626,6 +1784,8 @@ class _ChapterContentView extends StatelessWidget {
     this.onFootnoteTap,
     this.onPhraseHighlight,
     this.onPhraseCrossRef,
+    this.onPhraseQuote,
+    this.onSpeakFromOffset,
     this.scrollController,
     this.footer,
     this.bottomPadding = 115,
@@ -1643,6 +1803,8 @@ class _ChapterContentView extends StatelessWidget {
   final void Function(EpubBlock block, String text, int start, int end)?
   onPhraseHighlight;
   final ValueChanged<String>? onPhraseCrossRef;
+  final ValueChanged<String>? onPhraseQuote;
+  final void Function(EpubBlock block, int charOffset)? onSpeakFromOffset;
   final ValueChanged<CrossReference> onCrossRefTap;
   final ScrollController? scrollController;
   final Widget? footer;
@@ -1790,16 +1952,18 @@ class _ChapterContentView extends StatelessWidget {
                   ..onTap = () => onFootnoteTap!(block, fnId))
               : null,
           style: TextStyle(
-            color: fnId != null ? palette.accent : null,
+            color: inSpokenWord
+                ? const Color(0xFF111110)
+                : (fnId != null ? palette.accent : null),
             fontSize: fnId != null
-                ? (settings.fontSize - 2.5).clamp(11.5, 16.0)
+                ? (settings.fontSize - 2.5).clamp(11.5, 18.0)
                 : null,
             fontWeight: (boldFlags[a] || inSpokenWord || fnId != null)
                 ? FontWeight.w700
                 : FontWeight.w400,
             fontStyle: italicFlags[a] ? FontStyle.italic : FontStyle.normal,
             backgroundColor: inSpokenWord
-                ? palette.accent.withValues(alpha: 0.30)
+                ? const Color(0xFFF5C542)
                 : (fnId != null
                       ? palette.accentSoft
                       : (inPhraseHl ? highlight!.color.background : null)),
@@ -1856,6 +2020,13 @@ class _ChapterContentView extends StatelessWidget {
           if (phrase.isNotEmpty) {
             items.insertAll(0, [
               ContextMenuButtonItem(
+                label: 'Nghe từ đây',
+                onPressed: () {
+                  ContextMenuController.removeAny();
+                  onSpeakFromOffset?.call(block, rawStart);
+                },
+              ),
+              ContextMenuButtonItem(
                 label: 'Tô sáng',
                 onPressed: () {
                   ContextMenuController.removeAny();
@@ -1867,6 +2038,13 @@ class _ChapterContentView extends StatelessWidget {
                 onPressed: () {
                   ContextMenuController.removeAny();
                   onPhraseCrossRef?.call(phrase);
+                },
+              ),
+              ContextMenuButtonItem(
+                label: 'Tạo trích dẫn',
+                onPressed: () {
+                  ContextMenuController.removeAny();
+                  onPhraseQuote?.call(phrase);
                 },
               ),
             ]);
@@ -2173,7 +2351,7 @@ class _ChapterContentView extends StatelessWidget {
                       context,
                       content: fn.content,
                       fontFamily: settings.fontFamily.fontName,
-                      fontSize: (settings.fontSize - 1).clamp(13.5, 19.0),
+                      fontSize: (settings.fontSize * 0.85).clamp(11.0, 28.0),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
