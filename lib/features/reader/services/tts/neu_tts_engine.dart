@@ -116,7 +116,8 @@ abstract final class VieNeuSouthernVoices {
 /// 2. **Máy chủ riêng** (`serverUrl`): `POST {serverUrl}/v1/audio/speech` (chuẩn OpenAI).
 ///
 /// Mọi đoạn đã tổng hợp được lưu đệm → đọc lại không cần mạng.
-class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
+class NeuTtsEngine
+    implements PrefetchTtsEngine, VolumeTtsEngine, WordProgressTtsEngine {
   NeuTtsEngine({
     this.serverUrl = '',
     this.voiceId = VieNeuSouthernVoices.defaultVoiceId,
@@ -148,7 +149,11 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   StreamSubscription<void>? _completeSub;
   static final Map<String, Uint8List> _audioCache = {};
   bool _initialized = false;
+  bool _playerConfigured = false;
   bool _usingFallback = false;
+  bool _stopped = false;
+  bool _ignoreCompleteEvents = false;
+  int _speakToken = 0;
   List<Uint8List> _queue = [];
   double _speed = 1.0;
 
@@ -163,19 +168,60 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   @override
   ValueChanged<String>? onError;
 
+  @override
+  TtsWordProgressCallback? onWordProgress;
+
   AudioPlayer _ensurePlayer() {
     _player ??= AudioPlayer();
     return _player!;
+  }
+
+  Future<void> _configurePlayer(AudioPlayer player) async {
+    if (_playerConfigured) return;
+    _playerConfigured = true;
+    try {
+      await player.setReleaseMode(ReleaseMode.stop);
+    } catch (_) {}
+    try {
+      await player.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: false,
+            stayAwake: true,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.media,
+            audioFocus: AndroidAudioFocus.gain,
+          ),
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playback,
+            options: const {
+              AVAudioSessionOptions.allowBluetooth,
+              AVAudioSessionOptions.allowBluetoothA2DP,
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   @override
   Future<void> initialize() async {
     if (_initialized) return;
     final player = _ensurePlayer();
-    _completeSub = player.onPlayerComplete.listen((_) => _playNextInQueue());
-    if (fallbackEngine != null) {
-      fallbackEngine!.onParagraphComplete = () => onParagraphComplete?.call();
-      fallbackEngine!.onError = (m) => onError?.call(m);
+    await _configurePlayer(player);
+    _completeSub = player.onPlayerComplete.listen((_) {
+      if (_ignoreCompleteEvents || _stopped || _usingFallback) return;
+      _playNextInQueue();
+    });
+    final fb = fallbackEngine;
+    if (fb != null) {
+      fb.onParagraphComplete = () {
+        if (!_stopped) onParagraphComplete?.call();
+      };
+      fb.onError = (m) => onError?.call(m);
+      if (fb is WordProgressTtsEngine) {
+        fb.onWordProgress = (s, e) => onWordProgress?.call(s, e);
+      }
     }
     _initialized = true;
   }
@@ -196,6 +242,7 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   /// Chia đoạn dài thành các phần ≤ [maxCharsPerRequest] tại dấu kết câu.
   static List<String> splitForRequests(String text) {
     final clean = text.trim();
+    if (clean.isEmpty) return const [];
     if (clean.length <= maxCharsPerRequest) return [clean];
     final sentences = RegExp(r'[^.!?…;:]+[.!?…;:]*\s*').allMatches(clean);
     final chunks = <String>[];
@@ -258,7 +305,7 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
 
     final response = await _httpClient
         .post(uri, headers: headers, body: jsonEncode(body))
-        .timeout(const Duration(seconds: 30));
+        .timeout(Duration(seconds: useFree ? 10 : 20));
 
     if (useFree && (response.statusCode == 429 || response.statusCode == 403)) {
       freeQuotaBlocked = true;
@@ -280,36 +327,79 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
     return bytes;
   }
 
+  Future<void> _stopPlayerQuietly() async {
+    final p = _player;
+    if (p == null) return;
+    _ignoreCompleteEvents = true;
+    try {
+      await p.stop();
+    } catch (_) {
+    } finally {
+      _ignoreCompleteEvents = false;
+    }
+  }
+
   Future<void> _playNextInQueue() async {
+    if (_stopped) return;
     if (_queue.isEmpty) {
       onParagraphComplete?.call();
       return;
     }
     final next = _queue.removeAt(0);
     final player = _ensurePlayer();
-    await player.setPlaybackRate(_speed.clamp(0.5, 2.0));
-    await player.play(BytesSource(next, mimeType: isCloudMode ? 'audio/mpeg' : 'audio/wav'));
+    await _configurePlayer(player);
+    try {
+      await player.play(
+        BytesSource(
+          next,
+          mimeType: isCloudMode ? 'audio/mpeg' : 'audio/wav',
+        ),
+      );
+      try {
+        await player.setPlaybackRate(_speed.clamp(0.5, 2.0));
+      } catch (_) {}
+    } catch (_) {
+      if (_stopped) return;
+      if (_queue.isNotEmpty) {
+        await _playNextInQueue();
+      } else {
+        onParagraphComplete?.call();
+      }
+    }
   }
 
   @override
   Future<void> speak(String text, {required double speed}) async {
+    final token = ++_speakToken;
+    _stopped = false;
     _speed = speed;
     await initialize();
+    final parts = splitForRequests(text);
+    if (parts.isEmpty) {
+      Future.microtask(() {
+        if (!_stopped && token == _speakToken) onParagraphComplete?.call();
+      });
+      return;
+    }
     try {
-      final parts = splitForRequests(text);
       final audio = <Uint8List>[];
       for (final p in parts) {
-        audio.add(await synthesizeBytes(p, speed: speed));
+        final chunkBytes = await synthesizeBytes(p, speed: speed);
+        if (_stopped || token != _speakToken) return;
+        audio.add(chunkBytes);
       }
       _usingFallback = false;
-      await _player?.stop();
+      await _stopPlayerQuietly();
+      if (_stopped || token != _speakToken) return;
       _queue = audio;
       await _playNextInQueue();
     } catch (e) {
+      if (_stopped || token != _speakToken) return;
       final msg = e.toString().replaceFirst('FormatException: ', '');
       if (fallbackEngine != null) {
         _usingFallback = true;
         await fallbackEngine!.initialize();
+        if (_stopped || token != _speakToken) return;
         await fallbackEngine!.speak(text, speed: speed);
       } else {
         onError?.call(msg);
@@ -324,20 +414,27 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
       await fallbackEngine?.setSpeed(speed);
       return;
     }
-    if (!_initialized || _player == null) return;
-    await _player!.setPlaybackRate(speed.clamp(0.5, 2.0));
+    if (!_initialized || _player == null || _stopped) return;
+    try {
+      await _player!.setPlaybackRate(speed.clamp(0.5, 2.0));
+    } catch (_) {}
   }
 
   @override
   Future<void> pause() async {
-    await _player?.pause();
+    _stopped = true;
+    try {
+      await _player?.pause();
+    } catch (_) {}
     if (_usingFallback) await fallbackEngine?.pause();
   }
 
   @override
   Future<void> stop() async {
+    _stopped = true;
+    ++_speakToken;
     _queue = [];
-    await _player?.stop();
+    await _stopPlayerQuietly();
     await fallbackEngine?.stop();
   }
 
@@ -358,11 +455,19 @@ class NeuTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   @override
   Future<void> setVolume(double volume) async {
     if (!_initialized || _player == null) return;
-    await _player!.setVolume(volume.clamp(0.0, 1.0));
+    try {
+      await _player!.setVolume(volume.clamp(0.0, 1.0));
+    } catch (_) {}
+    final fb = fallbackEngine;
+    if (fb is VolumeTtsEngine) {
+      await fb.setVolume(volume);
+    }
   }
 
   @override
   Future<void> dispose() async {
+    _stopped = true;
+    ++_speakToken;
     await _completeSub?.cancel();
     await _player?.dispose();
     await fallbackEngine?.dispose();

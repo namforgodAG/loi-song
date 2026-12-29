@@ -338,53 +338,141 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     return null;
   }
 
-  String _withSafePadding(String raw) {
-    final hPad = widget.horizontalPadding.round().clamp(8, 120);
-    final topPad = widget.topPadding.round().clamp(24, 220);
-    final botPad = widget.bottomPadding.round().clamp(24, 260);
-    final fs = widget.fontSize.clamp(12.0, 34.0);
-    final lh = widget.lineHeight.clamp(1.2, 2.4);
-    final footnotesJson = jsonEncode(widget.footnotes);
-    final pagedCss = widget.isPaged
+  String _withSafePadding(String raw) =>
+      OriginalDocumentHtmlBuilder.buildInjectedHtml(
+        raw: raw,
+        horizontalPadding: widget.horizontalPadding,
+        topPadding: widget.topPadding,
+    bottomPadding: widget.bottomPadding,
+    fontSize: widget.fontSize,
+    lineHeight: widget.lineHeight,
+    textAlignCss: widget.textAlignCss,
+    backgroundColorCss: widget.backgroundColorCss,
+    textColorCss: widget.textColorCss,
+    accentColorCss: widget.accentColorCss,
+    isPaged: widget.isPaged,
+    startAtLastPage: widget.startAtLastPage,
+    isListeningMode: widget.isListeningMode,
+    footnotes: widget.footnotes,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    if (_supported && _controller != null) {
+      return WebViewWidget(controller: _controller!);
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xl),
+        child: Text(
+          'Chế độ hiển thị nguyên bản (HTML/CSS gốc) hoạt động đầy đủ trên Android và iOS.',
+          textAlign: TextAlign.center,
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
+        ),
+      ),
+    );
+  }
+}
+
+extension OriginalDocumentHtmlBuilder on OriginalDocumentView {
+  /// Dựng HTML hoàn chỉnh kèm `<meta name="viewport">`, CSS dàn trang đồng nhất giữa `Cuộn` và `Lật trang`,
+  /// phân trang phần cứng `translate3d` chuẩn Apple Books / Readium và bộ chỉ mục O(1) cho karaoke 60fps.
+  @visibleForTesting
+  static String buildInjectedHtml({
+    required String raw,
+    required double horizontalPadding,
+    required double topPadding,
+    required double bottomPadding,
+    double fontSize = 17.5,
+    double lineHeight = 1.68,
+    String textAlignCss = 'justify',
+    String backgroundColorCss = '#FBF5E8',
+    String textColorCss = '#1C130A',
+    String accentColorCss = '#633912',
+    bool isPaged = false,
+    bool startAtLastPage = false,
+    bool isListeningMode = false,
+    Map<String, String> footnotes = const {},
+  }) {
+    final hPad = horizontalPadding.round().clamp(8, 120);
+    final topPad = topPadding.round().clamp(24, 220);
+    final botPad = bottomPadding.round().clamp(24, 260);
+    final fs = fontSize.clamp(12.0, 34.0);
+    final lh = lineHeight.clamp(1.2, 2.4);
+    final footnotesJson = jsonEncode(footnotes);
+    const viewportMeta =
+        '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>';
+
+    final pagedCss = isPaged
         ? '''
   html, body {
-    height: 100vh !important;
+    width: 100% !important;
+    height: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
     overflow: hidden !important;
     background-color: var(--tt-bg) !important;
   }
-  #thien-thu-pager {
-    position: fixed;
-    inset: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scroll-snap-type: x mandatory;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+  tt-pager#thien-thu-pager {
+    display: block !important;
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: none !important;
+    overflow: hidden !important;
+    background-color: var(--tt-bg) !important;
+    touch-action: pan-y;
+    user-select: text;
+    -webkit-user-select: text;
   }
-  #thien-thu-pager::-webkit-scrollbar { display: none; }
-  #thien-thu-columns {
-    height: calc(100vh - var(--tt-vpad));
-    margin-top: var(--tt-top);
-    padding: 0 var(--tt-hpad);
-    column-gap: calc(var(--tt-hpad) * 2);
-    column-fill: auto;
-    box-sizing: border-box;
+  tt-columns#thien-thu-columns {
+    display: block !important;
+    box-sizing: content-box !important;
+    max-width: none !important;
+    height: calc(100vh - var(--tt-vpad)) !important;
+    margin: var(--tt-top) 0 0 0 !important;
+    padding: 0 var(--tt-hpad) !important;
+    column-gap: calc(var(--tt-hpad) * 2) !important;
+    column-fill: auto !important;
+    overflow: visible !important;
+    will-change: transform;
     -webkit-font-smoothing: antialiased;
+    overflow-wrap: anywhere !important;
+    word-wrap: break-word !important;
+    word-break: break-word !important;
   }
-  #thien-thu-columns img,
-  #thien-thu-columns figure,
-  #thien-thu-columns table,
-  #thien-thu-columns blockquote,
-  #thien-thu-columns pre {
+  /* Đảm bảo các thẻ bao chương của EPUB (Calibre/Sigil/InDesign) tự tách cột mượt giống hệt chế độ Cuộn */
+  tt-columns#thien-thu-columns > div,
+  tt-columns#thien-thu-columns > section,
+  tt-columns#thien-thu-columns > article,
+  tt-columns#thien-thu-columns > main {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+  tt-columns#thien-thu-columns img,
+  tt-columns#thien-thu-columns figure,
+  tt-columns#thien-thu-columns svg {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
+    max-height: calc(100vh - var(--tt-vpad) - 24px) !important;
   }
-  #thien-thu-columns h1,
-  #thien-thu-columns h2,
-  #thien-thu-columns h3,
-  #thien-thu-columns h4 {
+  tt-columns#thien-thu-columns h1,
+  tt-columns#thien-thu-columns h2,
+  tt-columns#thien-thu-columns h3,
+  tt-columns#thien-thu-columns h4 {
     break-after: avoid !important;
     page-break-after: avoid !important;
   }
@@ -415,19 +503,19 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     final injectedHead = '''
 <style id="thien-thu-viewport-safe">
   :root {
-    --tt-bg: ${widget.backgroundColorCss};
-    --tt-fg: ${widget.textColorCss};
-    --tt-accent: ${widget.accentColorCss};
+    --tt-bg: $backgroundColorCss;
+    --tt-fg: $textColorCss;
+    --tt-accent: $accentColorCss;
     --tt-fs: ${fs.toStringAsFixed(1)}px;
     --tt-lh: ${lh.toStringAsFixed(2)};
-    --tt-align: ${widget.textAlignCss};
+    --tt-align: $textAlignCss;
     --tt-hpad: ${hPad}px;
     --tt-top: ${topPad}px;
     --tt-bot: ${botPad}px;
     --tt-vpad: ${topPad + botPad}px;
   }
   *, *::before, *::after {
-    box-sizing: border-box !important;
+    box-sizing: border-box;
   }
   html, body {
     background-color: var(--tt-bg) !important;
@@ -492,7 +580,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     background: rgba(245, 197, 66, 0.16) !important;
     border-radius: 8px !important;
     box-shadow: -3px 0 0 0 var(--tt-accent) !important;
-    transition: background 180ms ease;
   }
   .tt-block-active.tt-dark {
     background: rgba(235, 180, 62, 0.18) !important;
@@ -509,7 +596,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     color: #111110 !important;
   }
 
-  /* Thanh nút nổi khi bôi chọn chữ: Nghe từ đây | Tham chiếu chéo */
+  /* Thanh nút nổi khi bôi chọn chữ: Nghe từ đây | Tham chiếu chéo | Trích dẫn */
   #tt-selection-bar {
     position: fixed;
     left: 50%;
@@ -546,17 +633,23 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
 </style>
 <script id="thien-thu-apple-books-bridge">
 (function() {
-  var isPaged = ${widget.isPaged ? 'true' : 'false'};
-  var startAtLastPage = ${widget.startAtLastPage ? 'true' : 'false'};
+  var isPaged = ${isPaged ? 'true' : 'false'};
+  var startAtLastPage = ${startAtLastPage ? 'true' : 'false'};
   var lastBoundaryTime = 0;
-  var isListening = ${widget.isListeningMode ? 'true' : 'false'};
+  var isListening = ${isListeningMode ? 'true' : 'false'};
   var currentFontSize = ${fs.toStringAsFixed(1)};
   var hPad = $hPad;
   var footnoteMap = $footnotesJson;
   var activeBlockEl = null;
   var activeMarkEl = null;
-  var lastScrolledBlockEl = null;
+  var lastMatchedNeedle = '';
+  var indexedBlocks = null;
   var lastScrolledPage = -1;
+
+  // Trạng thái phân trang chính xác (Apple Books / Readium)
+  var currentPage = 0;
+  var totalPages = 1;
+  var pageStride = 390;
 
   function normText(s) {
     return (s || '').toLowerCase().replace(/\\s+/g, ' ').trim();
@@ -604,7 +697,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     var epubType = (anchorEl.getAttribute('epub:type') || anchorEl.getAttribute('role') || '').toLowerCase();
     var cls = ((anchorEl.className || '') + ' ' + ((anchorEl.parentElement && anchorEl.parentElement.className) || '')).toLowerCase();
     var inSup = !!(anchorEl.closest && anchorEl.closest('sup'));
-    var label = (anchorEl.innerText || anchorEl.textContent || '').trim();
+    var label = (anchorEl.textContent || '').trim();
     var looksLikeNoteMarker = inSup ||
       epubType.indexOf('noteref') >= 0 ||
       cls.indexOf('footnote') >= 0 ||
@@ -631,27 +724,72 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     return null;
   }
 
-  function updateColumnWidth() {
-    if (!isPaged) return;
+  function getViewportWidth() {
+    var pager = document.getElementById('thien-thu-pager');
+    var rectW = pager ? pager.getBoundingClientRect().width : 0;
+    var w = Math.round(rectW || window.innerWidth || document.documentElement.clientWidth || 360);
+    return Math.max(200, w);
+  }
+
+  function applyPageTransform(animate, dragDx) {
     var cols = document.getElementById('thien-thu-columns');
     if (!cols) return;
-    var vw = window.innerWidth || 390;
-    var colW = Math.max(120, vw - hPad * 2);
-    cols.style.columnWidth = colW + 'px';
-    cols.style.webkitColumnWidth = colW + 'px';
+    var dx = typeof dragDx === 'number' ? dragDx : 0;
+    cols.style.transition = animate ? 'transform 250ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    cols.style.transform = 'translate3d(' + (-currentPage * pageStride + dx) + 'px, 0, 0)';
+  }
+
+  function measureTotalPages() {
+    var cols = document.getElementById('thien-thu-columns');
+    if (!cols) return 1;
+    var marker = document.getElementById('tt-end-marker');
+    var colsRect = cols.getBoundingClientRect();
+    var byScroll = Math.max(1, Math.round(cols.scrollWidth / pageStride));
+    if (marker) {
+      var mRect = marker.getBoundingClientRect();
+      var relRight = (mRect.right || mRect.left) - colsRect.left;
+      if (relRight > 4) {
+        var byMarker = Math.max(1, Math.floor((relRight - 2) / pageStride) + 1);
+        return Math.max(byMarker, Math.min(byScroll, byMarker + 1) === byMarker ? byMarker : byMarker);
+      }
+    }
+    return byScroll;
   }
 
   function reportPageNow() {
     if (!isPaged) return;
-    var pager = document.getElementById('thien-thu-pager');
-    var cols = document.getElementById('thien-thu-columns');
-    if (!pager || !cols) return;
-    var vw = Math.max(1, window.innerWidth || 390);
-    var total = Math.max(1, Math.round(cols.scrollWidth / vw));
-    var page = Math.max(0, Math.min(total - 1, Math.round(pager.scrollLeft / vw)));
-    if (window.ThienThuPageInfo) {
-      window.ThienThuPageInfo.postMessage(JSON.stringify({ page: page, total: total }));
+    totalPages = measureTotalPages();
+    if (currentPage >= totalPages) {
+      currentPage = Math.max(0, totalPages - 1);
+      applyPageTransform(false, 0);
     }
+    if (window.ThienThuPageInfo) {
+      window.ThienThuPageInfo.postMessage(JSON.stringify({ page: currentPage, total: totalPages }));
+    }
+  }
+
+  function updateColumnWidth(keepRatio) {
+    if (!isPaged) return;
+    var cols = document.getElementById('thien-thu-columns');
+    if (!cols) return;
+    var ratio = (keepRatio && totalPages > 1) ? (currentPage / (totalPages - 1)) : 0;
+    pageStride = getViewportWidth();
+    var colW = Math.max(120, pageStride - hPad * 2);
+    cols.style.width = colW + 'px';
+    cols.style.columnWidth = colW + 'px';
+    cols.style.webkitColumnWidth = colW + 'px';
+    cols.style.paddingLeft = hPad + 'px';
+    cols.style.paddingRight = hPad + 'px';
+    cols.style.columnGap = (hPad * 2) + 'px';
+    cols.style.webkitColumnGap = (hPad * 2) + 'px';
+    totalPages = measureTotalPages();
+    if (keepRatio && totalPages > 1) {
+      currentPage = Math.max(0, Math.min(totalPages - 1, Math.round(ratio * (totalPages - 1))));
+    } else if (currentPage >= totalPages) {
+      currentPage = Math.max(0, totalPages - 1);
+    }
+    applyPageTransform(false, 0);
+    reportPageNow();
   }
 
   // Cập nhật cỡ chữ, giãn dòng, lề, màu nền LIVE (không reload WebView)
@@ -682,12 +820,11 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     if (p.accent) root.setProperty('--tt-accent', p.accent);
     if (typeof p.listening === 'boolean') isListening = p.listening;
     if (isPaged) {
-      updateColumnWidth();
-      setTimeout(reportPageNow, 90);
+      updateColumnWidth(true);
+      setTimeout(reportPageNow, 80);
     }
   };
 
-  // Xóa mark karaoke cũ mà không làm hỏng DOM/chú thích
   function clearWordMark() {
     if (activeMarkEl && activeMarkEl.parentNode) {
       var parent = activeMarkEl.parentNode;
@@ -706,29 +843,50 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       activeBlockEl.classList.remove('tt-block-active', 'tt-dark');
       activeBlockEl = null;
     }
-    lastScrolledBlockEl = null;
+    lastMatchedNeedle = '';
     lastScrolledPage = -1;
+  }
+
+  // Lập chỉ mục một lần bằng textContent (không ép reflow layout 4 lần/giây)
+  function ensureBlockIndex() {
+    if (indexedBlocks) return indexedBlocks;
+    var nodes = document.querySelectorAll('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, dd, dt');
+    indexedBlocks = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var t = normText(nodes[i].textContent);
+      if (t) indexedBlocks.push({ el: nodes[i], txt: t });
+    }
+    return indexedBlocks;
   }
 
   function findBlockElementByText(targetText) {
     var needle = normText(targetText);
     if (!needle) return null;
+    if (needle === lastMatchedNeedle && activeBlockEl && document.body.contains(activeBlockEl)) {
+      return activeBlockEl;
+    }
+    var list = ensureBlockIndex();
     var probe = needle.slice(0, 40);
     var shortProbe = needle.slice(0, 18);
-    var nodes = document.querySelectorAll('p, li, blockquote, h1, h2, h3, h4, h5, h6, td, dd, dt');
-    var i, txt;
-    for (i = 0; i < nodes.length; i++) {
-      txt = normText(nodes[i].innerText || nodes[i].textContent);
-      if (txt === needle) return nodes[i];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      if (list[i].txt === needle) {
+        lastMatchedNeedle = needle;
+        return list[i].el;
+      }
     }
-    for (i = 0; i < nodes.length; i++) {
-      txt = normText(nodes[i].innerText || nodes[i].textContent);
-      if (txt.indexOf(probe) >= 0) return nodes[i];
+    for (i = 0; i < list.length; i++) {
+      if (list[i].txt.indexOf(probe) >= 0) {
+        lastMatchedNeedle = needle;
+        return list[i].el;
+      }
     }
     if (shortProbe.length >= 6) {
-      for (i = 0; i < nodes.length; i++) {
-        txt = normText(nodes[i].innerText || nodes[i].textContent);
-        if (txt.indexOf(shortProbe) >= 0) return nodes[i];
+      for (i = 0; i < list.length; i++) {
+        if (list[i].txt.indexOf(shortProbe) >= 0) {
+          lastMatchedNeedle = needle;
+          return list[i].el;
+        }
       }
     }
     return null;
@@ -768,37 +926,37 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
   function scrollElementIntoView(targetEl) {
     if (!targetEl) return;
     if (isPaged) {
-      var pager = document.getElementById('thien-thu-pager');
-      if (!pager) return;
-      var vw = Math.max(1, window.innerWidth || 390);
+      var cols = document.getElementById('thien-thu-columns');
+      if (!cols) return;
+      var colsLeft = cols.getBoundingClientRect().left;
       var rect = targetEl.getBoundingClientRect();
-      var absLeft = rect.left + pager.scrollLeft;
-      var page = Math.max(0, Math.floor(absLeft / vw));
-      if (page !== lastScrolledPage) {
+      var relLeft = rect.left - colsLeft;
+      var page = Math.max(0, Math.min(totalPages - 1, Math.floor(Math.max(0, relLeft) / pageStride)));
+      if (page !== currentPage && page !== lastScrolledPage) {
         lastScrolledPage = page;
-        pager.scrollTo({ left: page * vw, behavior: 'smooth' });
-        setTimeout(reportPageNow, 300);
+        currentPage = page;
+        applyPageTransform(true, 0);
+        reportPageNow();
       }
     } else {
       var bRect = targetEl.getBoundingClientRect();
       var vh = window.innerHeight || 720;
-      if (bRect.top < 90 || bRect.bottom > vh - 190) {
+      if (bRect.top < 84 || bRect.bottom > vh - 195) {
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
   }
 
-  // Bôi đen đoạn + từ đang đọc theo thời gian thực (karaoke)
+  // Bôi đen đoạn + từ đang đọc theo thời gian thực (karaoke O(1) mượt 60fps)
   window.__thienThuHighlight = function(p) {
     if (!p || !p.active || !p.blockText) {
       clearAllHighlight();
       return;
     }
+    clearWordMark();
     var targetEl = findBlockElementByText(p.blockText);
-    if (!targetEl) {
-      clearWordMark();
-      return;
-    }
+    if (!targetEl) return;
+
     if (activeBlockEl !== targetEl) {
       if (activeBlockEl) activeBlockEl.classList.remove('tt-block-active', 'tt-dark');
       activeBlockEl = targetEl;
@@ -810,21 +968,13 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       activeBlockEl.classList.remove('tt-dark');
     }
 
-    clearWordMark();
     if (typeof p.start === 'number' && typeof p.end === 'number' && p.end > p.start) {
       activeMarkEl = wrapCharRangeInEl(targetEl, p.start, p.end, !!p.isDark);
     }
 
-    var focusEl = activeMarkEl || activeBlockEl;
-    if (isPaged) {
-      scrollElementIntoView(focusEl);
-    } else if (lastScrolledBlockEl !== targetEl || activeMarkEl) {
-      lastScrolledBlockEl = targetEl;
-      scrollElementIntoView(focusEl);
-    }
+    scrollElementIntoView(activeMarkEl || activeBlockEl);
   };
 
-  // Tính vị trí ký tự (charOffset) ngay tại điểm tay người dùng chạm trong đoạn văn
   function getCharOffsetAtPoint(blockEl, clientX, clientY) {
     try {
       var node = null, off = 0;
@@ -847,7 +997,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
 
   function requestSpeakFromBlock(blockEl, clientX, clientY) {
     if (!blockEl || !window.ThienThuSpeak) return;
-    var txt = (blockEl.innerText || blockEl.textContent || '').replace(/\\s+/g, ' ').trim();
+    var txt = (blockEl.textContent || '').replace(/\\s+/g, ' ').trim();
     if (!txt) return;
     var offset = (typeof clientX === 'number' && typeof clientY === 'number')
       ? getCharOffsetAtPoint(blockEl, clientX, clientY)
@@ -855,7 +1005,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     window.ThienThuSpeak.postMessage(JSON.stringify({ text: txt, offset: offset }));
   }
 
-  // Chuẩn hoá khoảng trắng quanh số chú thích: sát chữ trước, đúng 1 khoảng trắng sau.
   function normalizeFootnoteSpacing() {
     var anchors = document.querySelectorAll('a[epub\\:type~="noteref"], a[role="doc-noteref"], sup a, a.footnote, a.noteref');
     for (var i = 0; i < anchors.length; i++) {
@@ -865,7 +1014,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       var wrapper = (a.parentElement && a.parentElement.tagName && a.parentElement.tagName.toLowerCase() === 'sup')
         ? a.parentElement
         : a;
-      // Bỏ khoảng trắng dư ngay trước số chú thích
       var prev = wrapper.previousSibling;
       while (prev && prev.nodeType === 3 && prev.nodeValue.replace(/[ \\t\\u00A0]+/g, '') === '') {
         var toRm = prev;
@@ -875,9 +1023,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       if (prev && prev.nodeType === 3) {
         prev.nodeValue = prev.nodeValue.replace(/[ \\t\\u00A0]+\$/, '');
       }
-      // Bỏ khoảng trắng bên trong đầu/cuối thẻ chú thích
       a.textContent = (a.textContent || '').trim();
-      // Đảm bảo phía sau chỉ có đúng 1 khoảng trắng (nếu có chữ theo sau)
       var next = wrapper.nextSibling;
       if (next && next.nodeType === 3) {
         if (next.nodeValue.indexOf('\\n') !== 0) {
@@ -890,7 +1036,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     }
   }
 
-  // Thanh nút nổi khi bôi chọn chữ: "🎧 Nghe từ đây" | "📚 Tham chiếu chéo"
   function ensureSelectionBar() {
     var bar = document.getElementById('tt-selection-bar');
     if (bar) return bar;
@@ -912,7 +1057,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
         var pre = document.createRange();
         pre.selectNodeContents(blockEl);
         pre.setEnd(r.startContainer, r.startOffset);
-        var txt = (blockEl.innerText || blockEl.textContent || '').replace(/\\s+/g, ' ').trim();
+        var txt = (blockEl.textContent || '').replace(/\\s+/g, ' ').trim();
         var off = pre.toString().length;
         window.ThienThuSpeak.postMessage(JSON.stringify({ text: txt, offset: off }));
       } else if (window.ThienThuSpeak) {
@@ -1004,7 +1149,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       var nextSize = Math.max(12, Math.min(34, pinchStartSize * scale));
       currentFontSize = nextSize;
       document.documentElement.style.setProperty('--tt-fs', nextSize.toFixed(1) + 'px');
-      if (isPaged) updateColumnWidth();
+      if (isPaged) updateColumnWidth(true);
     }
   }, { passive: false });
   document.addEventListener('touchend', function(e) {
@@ -1016,20 +1161,21 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
           window.ThienThuFontSize.postMessage(String(pinchLastSent));
         }
       }
-      if (isPaged) setTimeout(reportPageNow, 120);
+      if (isPaged) setTimeout(reportPageNow, 90);
     }
   }, { passive: true });
 
-  // Phân trang CSS Multi-Column kiểu Apple Books / Readium
+  // Phân trang CSS Multi-Column + translate3d chuẩn Apple Books / Readium
   function setupAppleBooksPagination() {
     normalizeFootnoteSpacing();
     ensureSelectionBar();
+    indexedBlocks = null;
     if (!isPaged || !document.body) return;
     if (document.getElementById('thien-thu-pager')) return;
 
-    var pager = document.createElement('div');
+    var pager = document.createElement('tt-pager');
     pager.id = 'thien-thu-pager';
-    var cols = document.createElement('div');
+    var cols = document.createElement('tt-columns');
     cols.id = 'thien-thu-columns';
 
     var bar = document.getElementById('tt-selection-bar');
@@ -1041,82 +1187,153 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       }
       cols.appendChild(child);
     }
+    var endMarker = document.createElement('span');
+    endMarker.id = 'tt-end-marker';
+    endMarker.style.cssText = 'display:inline-block;width:0;height:0;overflow:hidden;line-height:0;';
+    cols.appendChild(endMarker);
+
     pager.appendChild(cols);
     document.body.appendChild(pager);
     if (bar) document.body.appendChild(bar);
 
-    updateColumnWidth();
-
-    var snapTimer = null;
-    pager.addEventListener('scroll', function() {
-      clearTimeout(snapTimer);
-      snapTimer = setTimeout(reportPageNow, 90);
-    }, { passive: true });
+    updateColumnWidth(false);
 
     function emitChapterBoundary(dir) {
       var now = Date.now();
-      if (now - lastBoundaryTime < 450) return;
+      if (now - lastBoundaryTime < 420) return;
       lastBoundaryTime = now;
       if (window.ThienThuChapterBoundary) {
         window.ThienThuChapterBoundary.postMessage(dir);
       }
     }
 
-    // Vuốt ngang quá mép trang đầu / cuối của chương -> lật xuyên sang chương trước / chương sau!
-    var swipeStartX = 0, swipeStartY = 0, swipeStartPage = 0, swipeTotalPages = 1;
-    pager.addEventListener('touchstart', function(e) {
-      if (!e.touches || e.touches.length !== 1) return;
-      var vw = Math.max(1, window.innerWidth || 390);
-      swipeStartX = e.touches[0].clientX;
-      swipeStartY = e.touches[0].clientY;
-      swipeTotalPages = Math.max(1, Math.round(cols.scrollWidth / vw));
-      swipeStartPage = Math.max(0, Math.min(swipeTotalPages - 1, Math.round(pager.scrollLeft / vw)));
-    }, { passive: true });
-    pager.addEventListener('touchend', function(e) {
-      if (!e.changedTouches || e.changedTouches.length !== 1) return;
-      var dx = e.changedTouches[0].clientX - swipeStartX;
-      var dy = e.changedTouches[0].clientY - swipeStartY;
-      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-        if (dx < 0 && swipeStartPage >= swipeTotalPages - 1) {
-          emitChapterBoundary('next');
-        } else if (dx > 0 && swipeStartPage <= 0) {
-          emitChapterBoundary('prev');
-        }
-      }
-    }, { passive: true });
-
     window.__thienThuGoToPage = function(index) {
-      var vw = Math.max(1, window.innerWidth || 390);
-      pager.scrollTo({ left: Math.max(0, index) * vw, behavior: 'smooth' });
+      totalPages = measureTotalPages();
+      currentPage = Math.max(0, Math.min(totalPages - 1, index));
+      applyPageTransform(true, 0);
+      reportPageNow();
     };
+
     window.__thienThuFlip = function(delta) {
-      var vw = Math.max(1, window.innerWidth || 390);
-      var total = Math.max(1, Math.round(cols.scrollWidth / vw));
-      var cur = Math.max(0, Math.min(total - 1, Math.round(pager.scrollLeft / vw)));
-      var target = cur + delta;
-      if (target >= total) {
+      totalPages = measureTotalPages();
+      var target = currentPage + delta;
+      if (target >= totalPages) {
+        applyPageTransform(true, 0);
         emitChapterBoundary('next');
         return;
       }
       if (target < 0) {
+        applyPageTransform(true, 0);
         emitChapterBoundary('prev');
         return;
       }
-      pager.scrollTo({ left: target * vw, behavior: 'smooth' });
+      currentPage = target;
+      applyPageTransform(true, 0);
+      reportPageNow();
     };
 
+    // Kéo ngón tay lật từng trang mượt 60/120fps, không bao giờ dừng lơ lửng giữa hai cột!
+    var touchActive = false;
+    var horizontalLocked = false;
+    var verticalCancelled = false;
+    var startX = 0, startY = 0, startTime = 0, lastDx = 0;
+    var suppressNextClick = false;
+
+    pager.addEventListener('touchstart', function(e) {
+      if (!e.touches || e.touches.length !== 1) {
+        touchActive = false;
+        return;
+      }
+      var tbl = e.target && e.target.closest ? e.target.closest('table') : null;
+      if (tbl && tbl.scrollWidth > tbl.clientWidth + 4) {
+        touchActive = false;
+        return;
+      }
+      touchActive = true;
+      horizontalLocked = false;
+      verticalCancelled = false;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      startTime = Date.now();
+      lastDx = 0;
+    }, { passive: true });
+
+    pager.addEventListener('touchmove', function(e) {
+      if (!touchActive || verticalCancelled || !e.touches || e.touches.length !== 1) return;
+      var sel = window.getSelection ? window.getSelection() : null;
+      if (sel && !sel.isCollapsed && String(sel).trim().length > 0) {
+        touchActive = false;
+        applyPageTransform(true, 0);
+        return;
+      }
+      var dx = e.touches[0].clientX - startX;
+      var dy = e.touches[0].clientY - startY;
+      if (!horizontalLocked) {
+        if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
+          verticalCancelled = true;
+          return;
+        }
+        if (Math.abs(dx) > 10 && Math.abs(dx) >= Math.abs(dy)) {
+          horizontalLocked = true;
+        } else {
+          return;
+        }
+      }
+      e.preventDefault();
+      lastDx = dx;
+      var damped = dx;
+      if ((currentPage === 0 && dx > 0) || (currentPage >= totalPages - 1 && dx < 0)) {
+        damped = dx * 0.32;
+      }
+      applyPageTransform(false, damped);
+    }, { passive: false });
+
+    pager.addEventListener('touchend', function(e) {
+      if (!touchActive) return;
+      touchActive = false;
+      if (!horizontalLocked) return;
+      suppressNextClick = true;
+      setTimeout(function() { suppressNextClick = false; }, 180);
+
+      var dt = Math.max(1, Date.now() - startTime);
+      var velocity = lastDx / dt; // px/ms
+      var threshold = Math.min(84, pageStride * 0.18);
+      if (lastDx < -threshold || velocity < -0.32) {
+        window.__thienThuFlip(1);
+      } else if (lastDx > threshold || velocity > 0.32) {
+        window.__thienThuFlip(-1);
+      } else {
+        applyPageTransform(true, 0);
+      }
+    }, { passive: true });
+
+    pager.addEventListener('touchcancel', function() {
+      if (touchActive) {
+        touchActive = false;
+        applyPageTransform(true, 0);
+      }
+    }, { passive: true });
+
+    window.__thienThuWasSwiped = function() { return suppressNextClick; };
+
     function landInitialPage() {
+      updateColumnWidth(false);
       if (startAtLastPage) {
-        var vw = Math.max(1, window.innerWidth || 390);
-        var total = Math.max(1, Math.round(cols.scrollWidth / vw));
-        pager.scrollLeft = Math.max(0, total - 1) * vw;
+        currentPage = Math.max(0, totalPages - 1);
         startAtLastPage = false;
+        applyPageTransform(false, 0);
       }
       reportPageNow();
     }
 
-    setTimeout(landInitialPage, 120);
-    setTimeout(landInitialPage, 460);
+    var resizeTimer = null;
+    window.addEventListener('resize', function() {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function() { updateColumnWidth(true); }, 60);
+    });
+
+    setTimeout(landInitialPage, 60);
+    setTimeout(landInitialPage, 280);
   }
 
   if (document.readyState === 'loading') {
@@ -1126,6 +1343,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
   }
 
   document.addEventListener('click', function(e) {
+    if (window.__thienThuWasSwiped && window.__thienThuWasSwiped()) return;
     if (e.target && e.target.closest && e.target.closest('#tt-selection-bar')) return;
 
     var a = e.target && e.target.closest ? e.target.closest('a') : null;
@@ -1135,7 +1353,7 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       if (content && window.ThienThuFootnote) {
         e.preventDefault();
         e.stopPropagation();
-        var marker = (a.innerText || a.textContent || '*').trim();
+        var marker = (a.textContent || '*').trim();
         window.ThienThuFootnote.postMessage(JSON.stringify({
           marker: marker,
           content: content
@@ -1149,8 +1367,8 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     if (sel) return;
 
     if (isPaged && window.__thienThuFlip) {
-      var vw = window.innerWidth || 390;
-      var x = e.clientX || vw / 2;
+      var vw = getViewportWidth();
+      var x = typeof e.clientX === 'number' ? e.clientX : vw / 2;
       if (x < vw * 0.24) {
         window.__thienThuFlip(-1);
         return;
@@ -1161,7 +1379,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
       }
     }
 
-    // Khi đang nghe sách: chạm 1 lần vào bất kỳ đoạn/chữ nào -> đọc ngay từ đúng chỗ đó!
     if (isListening && window.ThienThuSpeak) {
       var block = e.target && e.target.closest ? e.target.closest('p, li, blockquote, h1, h2, h3, h4, td, dd, dt') : null;
       if (block) {
@@ -1175,7 +1392,6 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
     }
   }, true);
 
-  // Nhấn đúp vào đoạn văn để nghe ngay từ đúng từ đó (cả khi thanh nghe chưa mở)
   document.addEventListener('dblclick', function(e) {
     var block = e.target && e.target.closest ? e.target.closest('p, li, blockquote, h1, h2, h3, h4') : null;
     if (block) {
@@ -1184,31 +1400,39 @@ class _OriginalDocumentViewState extends State<OriginalDocumentView> {
   });
 })();
 </script>''';
-    if (raw.contains('</head>')) {
-      return raw.replaceFirst('</head>', '$injectedHead</head>');
-    }
-    return '<!DOCTYPE html><html><head><meta charset="utf-8"/>'
-        '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>'
-        '$injectedHead</head><body>$raw</body></html>';
-  }
 
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    if (_supported && _controller != null) {
-      return WebViewWidget(controller: _controller!);
-    }
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xl),
-        child: Text(
-          'Chế độ hiển thị nguyên bản (HTML/CSS gốc) hoạt động đầy đủ trên Android và iOS.',
-          textAlign: TextAlign.center,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: palette.textSecondary),
-        ),
-      ),
+    // Loại bỏ khai báo <?xml ...?> đầu tệp để WebView luôn chạy chuẩn HTML5 đồng nhất
+    var cleaned = raw.replaceFirst(
+      RegExp(r'^\s*<\?xml[^>]*\?>\s*', caseSensitive: false),
+      '',
     );
+
+    final headCloseMatch = RegExp(
+      r'</head>',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (headCloseMatch != null) {
+      // Thay thế viewport cố định của EPUB (nếu có) hoặc chèn viewport chuẩn di động để không bị co 980px!
+      final existingViewport = RegExp(
+        r'''<meta\b[^>]*name\s*=\s*["']viewport["'][^>]*>''',
+        caseSensitive: false,
+      );
+      if (existingViewport.hasMatch(cleaned)) {
+        cleaned = cleaned.replaceAll(existingViewport, viewportMeta);
+      } else {
+        cleaned = cleaned.replaceFirst(
+          RegExp(r'</head>', caseSensitive: false),
+          '$viewportMeta\n</head>',
+        );
+      }
+      return cleaned.replaceFirst(
+        RegExp(r'</head>', caseSensitive: false),
+        '$injectedHead</head>',
+      );
+    }
+
+    return '<!DOCTYPE html><html><head><meta charset="utf-8"/>'
+        '$viewportMeta'
+        '$injectedHead</head><body>$cleaned</body></html>';
   }
 }

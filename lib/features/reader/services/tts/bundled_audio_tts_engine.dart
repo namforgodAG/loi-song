@@ -17,7 +17,8 @@ import 'tts_engine.dart';
 /// - 100% offline, không cần server, không cần Internet.
 /// - Mọi điện thoại Android & iOS nghe đúng một giọng Miền Nam tự nhiên.
 /// - Nhẹ pin, phát tức thì.
-class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
+class BundledAudioTtsEngine
+    implements PrefetchTtsEngine, VolumeTtsEngine, WordProgressTtsEngine {
   BundledAudioTtsEngine({
     required this.bookId,
     this.voiceId = VieNeuSouthernVoices.defaultVoiceId,
@@ -39,7 +40,11 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   String? _loadedVoice;
   String? _loadedManifestPath;
   bool _initialized = false;
+  bool _playerConfigured = false;
   bool _hasManifest = false;
+  bool _playingBundledAsset = false;
+  bool _stopped = false;
+  bool _ignoreCompleteEvents = false;
 
   @override
   TtsProviderType get providerType => TtsProviderType.bundledOffline;
@@ -49,6 +54,9 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
 
   @override
   ValueChanged<String>? onError;
+
+  @override
+  TtsWordProgressCallback? onWordProgress;
 
   bool get hasBundledAudio => _hasManifest && _textToAsset.isNotEmpty;
 
@@ -68,6 +76,34 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   AudioPlayer _ensurePlayer() {
     _player ??= AudioPlayer();
     return _player!;
+  }
+
+  Future<void> _configurePlayer(AudioPlayer player) async {
+    if (_playerConfigured) return;
+    _playerConfigured = true;
+    try {
+      await player.setReleaseMode(ReleaseMode.stop);
+    } catch (_) {}
+    try {
+      await player.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: false,
+            stayAwake: true,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.media,
+            audioFocus: AndroidAudioFocus.gain,
+          ),
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playback,
+            options: const {
+              AVAudioSessionOptions.allowBluetooth,
+              AVAudioSessionOptions.allowBluetoothA2DP,
+            },
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   /// Tải manifest ánh xạ nội dung đoạn văn -> đường dẫn file audio trong assets.
@@ -107,38 +143,68 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
     return _textToAsset[_normalizeText(text)];
   }
 
+  Future<void> _stopPlayerQuietly() async {
+    final p = _player;
+    if (p == null) return;
+    _ignoreCompleteEvents = true;
+    try {
+      await p.stop();
+    } catch (_) {
+    } finally {
+      _ignoreCompleteEvents = false;
+    }
+  }
+
   @override
   Future<void> initialize() async {
     if (_initialized) return;
     await loadManifest();
     final player = _ensurePlayer();
+    await _configurePlayer(player);
     _completeSub = player.onPlayerComplete.listen((_) {
+      if (_ignoreCompleteEvents || _stopped || !_playingBundledAsset) return;
       onParagraphComplete?.call();
     });
-    if (fallbackEngine != null) {
-      fallbackEngine!.onParagraphComplete = () => onParagraphComplete?.call();
-      fallbackEngine!.onError = (msg) => onError?.call(msg);
-      await fallbackEngine!.initialize();
+    final fb = fallbackEngine;
+    if (fb != null) {
+      fb.onParagraphComplete = () {
+        if (!_stopped) onParagraphComplete?.call();
+      };
+      fb.onError = (msg) => onError?.call(msg);
+      if (fb is WordProgressTtsEngine) {
+        fb.onWordProgress = (s, e) => onWordProgress?.call(s, e);
+      }
+      await fb.initialize();
     }
     _initialized = true;
   }
 
   @override
   Future<void> speak(String text, {required double speed}) async {
+    _stopped = false;
     await initialize();
     final asset = assetPathForText(text);
     if (asset != null) {
       final player = _ensurePlayer();
-      await player.stop();
-      await player.setPlaybackRate(speed.clamp(0.5, 2.0));
+      await _configurePlayer(player);
+      await _stopPlayerQuietly();
       // AudioPlayer AssetSource tự thêm tiền tố 'assets/'.
       final relative = asset.startsWith('assets/')
           ? asset.substring('assets/'.length)
           : asset;
-      await player.play(AssetSource(relative));
-      return;
+      try {
+        _playingBundledAsset = true;
+        await player.play(AssetSource(relative));
+        try {
+          await player.setPlaybackRate(speed.clamp(0.5, 2.0));
+        } catch (_) {}
+        return;
+      } catch (_) {
+        _playingBundledAsset = false;
+      }
     }
 
+    _playingBundledAsset = false;
     if (fallbackEngine != null) {
       await fallbackEngine!.speak(text, speed: speed);
       return;
@@ -153,19 +219,32 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   @override
   Future<void> setSpeed(double speed) async {
     if (!_initialized) return;
-    await _player?.setPlaybackRate(speed.clamp(0.5, 2.0));
-    await fallbackEngine?.setSpeed(speed);
+    if (_playingBundledAsset && !_stopped) {
+      try {
+        await _player?.setPlaybackRate(speed.clamp(0.5, 2.0));
+      } catch (_) {}
+    } else {
+      await fallbackEngine?.setSpeed(speed);
+    }
   }
 
   @override
   Future<void> pause() async {
-    await _player?.pause();
-    await fallbackEngine?.pause();
+    _stopped = true;
+    if (_playingBundledAsset) {
+      try {
+        await _player?.pause();
+      } catch (_) {}
+    } else {
+      await fallbackEngine?.pause();
+    }
   }
 
   @override
   Future<void> stop() async {
-    await _player?.stop();
+    _stopped = true;
+    _playingBundledAsset = false;
+    await _stopPlayerQuietly();
     await fallbackEngine?.stop();
   }
 
@@ -180,7 +259,11 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
 
   @override
   Future<void> setVolume(double volume) async {
-    await _player?.setVolume(volume.clamp(0.0, 1.0));
+    if (_playingBundledAsset) {
+      try {
+        await _player?.setVolume(volume.clamp(0.0, 1.0));
+      } catch (_) {}
+    }
     final fb = fallbackEngine;
     if (fb is VolumeTtsEngine) {
       await fb.setVolume(volume);
@@ -189,6 +272,7 @@ class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
 
   @override
   Future<void> dispose() async {
+    _stopped = true;
     await _completeSub?.cancel();
     await _player?.dispose();
     await fallbackEngine?.dispose();

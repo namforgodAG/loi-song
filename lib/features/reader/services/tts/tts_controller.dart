@@ -55,13 +55,30 @@ class TtsController extends ChangeNotifier {
     }
   }
 
+  static final RegExp _speakableTextPattern = RegExp(
+    r'[\p{L}\p{N}]',
+    unicode: true,
+  );
+
+  /// Kiểm tra chuỗi có ít nhất 1 chữ cái hoặc chữ số đọc được (loại bỏ dòng ngăn cách `* * *`, `---`, `❦`).
+  static bool isSpeakableText(String text) =>
+      _speakableTextPattern.hasMatch(text);
+
+  /// Kiểm tra khối nội dung EPUB có thể gửi cho bộ đọc TTS mà không bị treo im lặng.
+  static bool isSpeakableBlock(EpubBlock block) =>
+      block.type != EpubBlockType.image && isSpeakableText(block.plainText);
+
   /// Đổi giọng đọc ngay khi đang nghe (từ nút "Giọng đọc" trên thanh dưới cùng).
   Future<void> swapEngine(TtsEngine engine, {String? voiceName}) async {
     final wasPlaying = _isPlaying;
+    ++_playSessionId;
     final old = _engine;
-    await old.stop();
     old.onParagraphComplete = null;
     old.onError = null;
+    if (old is WordProgressTtsEngine) {
+      old.onWordProgress = null;
+    }
+    await old.stop();
     _engine = engine;
     _wireEngine(engine);
     if (voiceName != null) this.voiceName = voiceName;
@@ -108,6 +125,8 @@ class TtsController extends ChangeNotifier {
   Timer? _fadeTimer;
   DateTime? _sleepDeadline;
   String? _lastError;
+  int _playSessionId = 0;
+  int _lastCompletedSessionId = -1;
 
   // Theo dõi vị trí từ đang đọc trong đoạn hiện tại
   NormalizedTtsResult? _normalized;
@@ -196,14 +215,12 @@ class TtsController extends ChangeNotifier {
     if (_isVisible) _syncBackground();
   }
 
-  void setChapterBlocks(List<EpubBlock> blocks) {
-    final filtered = blocks
-        .where(
-          (b) => b.type != EpubBlockType.image && b.plainText.isNotEmpty,
-        )
-        .toList();
+  void setChapterBlocks(List<EpubBlock> blocks, {bool resetIndex = false}) {
+    final filtered = blocks.where(isSpeakableBlock).toList();
     _readableBlocks = filtered;
-    if (_currentIndex >= filtered.length) {
+    if (resetIndex) {
+      _currentIndex = -1;
+    } else if (_currentIndex >= filtered.length) {
       _currentIndex = filtered.isEmpty ? -1 : 0;
     }
     _clearWordHighlight();
@@ -259,15 +276,14 @@ class TtsController extends ChangeNotifier {
 
   int _blockCharOffset = 0;
 
-  Future<void> playAt(int index, {int charOffset = 0}) async {
+  Future<void> playAt(
+    int index, {
+    int charOffset = 0,
+    bool fromCompletion = false,
+  }) async {
     if (_readableBlocks.isEmpty) return;
     final safeIndex = index.clamp(0, _readableBlocks.length - 1);
-    _currentIndex = safeIndex;
-    _isVisible = true;
-    _isPlaying = true;
-    _lastError = null;
-    _receivedNativeWordEvent = false;
-    final block = _readableBlocks[_currentIndex];
+    final block = _readableBlocks[safeIndex];
     final fullText = block.plainText;
 
     // Nếu người dùng bấm/chọn giữa đoạn văn -> lùi về đầu từ gần nhất và đọc từ đúng chỗ đó.
@@ -279,10 +295,26 @@ class TtsController extends ChangeNotifier {
       }
     }
     if (startOffset >= fullText.length) startOffset = 0;
+    var spokenSource =
+        startOffset > 0 ? fullText.substring(startOffset) : fullText;
+
+    // Nếu người dùng chạm ngay sát dấu chấm cuối đoạn, tự nhảy sang đoạn kế tiếp hoặc đọc lại đoạn đó.
+    if (startOffset > 0 && !isSpeakableText(spokenSource)) {
+      if (safeIndex + 1 < _readableBlocks.length) {
+        return playAt(safeIndex + 1, fromCompletion: fromCompletion);
+      }
+      startOffset = 0;
+      spokenSource = fullText;
+    }
+
+    final sessionId = ++_playSessionId;
+    _currentIndex = safeIndex;
+    _isVisible = true;
+    _isPlaying = true;
+    _lastError = null;
+    _receivedNativeWordEvent = false;
     _blockCharOffset = startOffset;
 
-    final spokenSource =
-        startOffset > 0 ? fullText.substring(startOffset) : fullText;
     final normalized = BibleReferenceTtsNormalizer.normalizeWithSpans(
       spokenSource,
     );
@@ -292,11 +324,15 @@ class TtsController extends ChangeNotifier {
     _syncBackground();
     notifyListeners();
 
-    await _engine.stop();
+    if (!fromCompletion) {
+      await _engine.stop();
+      if (sessionId != _playSessionId || !_isPlaying) return;
+    }
     if (_engine is VolumeTtsEngine) {
       unawaited((_engine as VolumeTtsEngine).setVolume(1.0));
     }
     await _engine.speak(normalized.spokenText, speed: _speed);
+    if (sessionId != _playSessionId || !_isPlaying) return;
     _prefetchNext(safeIndex + 1);
   }
 
@@ -314,6 +350,7 @@ class TtsController extends ChangeNotifier {
   }
 
   Future<void> pause() async {
+    ++_playSessionId;
     _isPlaying = false;
     _stopWordTimer();
     _syncBackground();
@@ -322,6 +359,7 @@ class TtsController extends ChangeNotifier {
   }
 
   Future<void> stopAndHide() async {
+    ++_playSessionId;
     _isPlaying = false;
     _isVisible = false;
     _currentIndex = -1;
@@ -499,29 +537,38 @@ class TtsController extends ChangeNotifier {
     _sleepDeadline = null;
   }
 
+  bool _advancingFromCompletion = false;
+
   Future<void> _handleParagraphComplete() async {
-    if (!_isPlaying) return;
-    if (_currentIndex + 1 < _readableBlocks.length) {
-      await playAt(_currentIndex + 1);
-      return;
-    }
-    if (_sleepTimerMode == SleepTimerMode.endOfChapter) {
-      _sleepTimerMode = SleepTimerMode.off;
+    if (!_isPlaying || _advancingFromCompletion) return;
+    if (_lastCompletedSessionId == _playSessionId) return;
+    _lastCompletedSessionId = _playSessionId;
+    _advancingFromCompletion = true;
+    try {
+      if (_currentIndex + 1 < _readableBlocks.length) {
+        await playAt(_currentIndex + 1, fromCompletion: true);
+        return;
+      }
+      if (_sleepTimerMode == SleepTimerMode.endOfChapter) {
+        _sleepTimerMode = SleepTimerMode.off;
+        _isPlaying = false;
+        _clearWordHighlight();
+        _syncBackground();
+        notifyListeners();
+        return;
+      }
+      if (autoAdvanceChapter && onChapterComplete != null) {
+        final advanced = await onChapterComplete!();
+        if (advanced) return;
+      }
+      // Đã đọc hết toàn bộ sách
       _isPlaying = false;
       _clearWordHighlight();
       _syncBackground();
       notifyListeners();
-      return;
+    } finally {
+      _advancingFromCompletion = false;
     }
-    if (autoAdvanceChapter && onChapterComplete != null) {
-      final advanced = await onChapterComplete!();
-      if (advanced) return;
-    }
-    // Đã đọc hết toàn bộ sách
-    _isPlaying = false;
-    _clearWordHighlight();
-    _syncBackground();
-    notifyListeners();
   }
 
   @override

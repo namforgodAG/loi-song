@@ -60,6 +60,7 @@ class _LoiSongAppState extends State<LoiSongApp> {
         GlobalAudioStore(ttsSettingsStore: _ttsSettingsStore);
     _offlineService.initialize();
     _ttsSettingsStore.initialize();
+    _libraryStore.initialize();
   }
 
   @override

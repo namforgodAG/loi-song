@@ -88,23 +88,100 @@ class DeviceTtsEngine implements WordProgressTtsEngine {
     } catch (_) {}
   }
 
+  /// Giới hạn an toàn dưới ngưỡng `TextToSpeech.getMaxSpeechInputLength()` (~4000 ký tự trên Android).
+  static const int maxCharsPerUtterance = 2800;
+
+  List<String> _pendingChunks = const [];
+  int _chunkCursor = 0;
+  int _chunkCharBase = 0;
+  bool _stopped = false;
+
+  /// Tách đoạn văn quá dài theo ranh giới câu để Android `TextToSpeech` không bao giờ bỏ rơi `onDone`.
+  @visibleForTesting
+  static List<String> splitForUtterances(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty) return const [];
+    if (clean.length <= maxCharsPerUtterance) return [clean];
+
+    final sentences = RegExp(r'[^.!?…;:\n]+[.!?…;:\n]*\s*').allMatches(clean);
+    final chunks = <String>[];
+    final buf = StringBuffer();
+    for (final m in sentences) {
+      final s = m.group(0)!;
+      if (buf.isNotEmpty && buf.length + s.length > maxCharsPerUtterance) {
+        final flushed = buf.toString().trim();
+        if (flushed.isNotEmpty) chunks.add(flushed);
+        buf.clear();
+      }
+      if (s.length > maxCharsPerUtterance) {
+        var i = 0;
+        while (i < s.length) {
+          var end = (i + maxCharsPerUtterance).clamp(0, s.length);
+          if (end < s.length) {
+            final lastSpace = s.lastIndexOf(' ', end);
+            if (lastSpace > i + 200) end = lastSpace;
+          }
+          final piece = s.substring(i, end).trim();
+          if (piece.isNotEmpty) chunks.add(piece);
+          i = end;
+        }
+      } else {
+        buf.write(s);
+      }
+    }
+    if (buf.isNotEmpty) {
+      final tail = buf.toString().trim();
+      if (tail.isNotEmpty) chunks.add(tail);
+    }
+    return chunks;
+  }
+
   @override
   Future<void> initialize() async {
     if (_initialized) return;
     try {
+      try {
+        await _tts.awaitSpeakCompletion(false);
+      } catch (_) {}
+      try {
+        await _tts.setIosAudioCategory(
+          IosTextToSpeechAudioCategory.playback,
+          const [
+            IosTextToSpeechAudioCategoryOptions.allowBluetooth,
+            IosTextToSpeechAudioCategoryOptions.allowBluetoothA2DP,
+            IosTextToSpeechAudioCategoryOptions.defaultToSpeaker,
+          ],
+          IosTextToSpeechAudioMode.spokenAudio,
+        );
+      } catch (_) {}
       await _tts.setLanguage('vi-VN');
       await _applyBestVoice();
       await _tts.setPitch(1.0);
       await _tts.setSpeechRate(0.5);
-      _tts.setCompletionHandler(() => onParagraphComplete?.call());
+      _tts.setCompletionHandler(_handleUtteranceCompleted);
       _tts.setErrorHandler((msg) => onError?.call(msg.toString()));
       _tts.setProgressHandler((text, start, end, word) {
-        onWordProgress?.call(start, end);
+        onWordProgress?.call(_chunkCharBase + start, _chunkCharBase + end);
       });
       _initialized = true;
     } catch (e) {
       onError?.call('Thiết bị chưa hỗ trợ giọng đọc tiếng Việt: $e');
     }
+  }
+
+  void _handleUtteranceCompleted() {
+    if (_stopped) return;
+    if (_chunkCursor + 1 < _pendingChunks.length) {
+      _chunkCharBase += _pendingChunks[_chunkCursor].length + 1;
+      _chunkCursor++;
+      final nextChunk = _pendingChunks[_chunkCursor];
+      _tts.speak(nextChunk);
+      return;
+    }
+    _pendingChunks = const [];
+    _chunkCursor = 0;
+    _chunkCharBase = 0;
+    onParagraphComplete?.call();
   }
 
   double _mapRate(double speed) {
@@ -114,9 +191,20 @@ class DeviceTtsEngine implements WordProgressTtsEngine {
 
   @override
   Future<void> speak(String text, {required double speed}) async {
+    _stopped = false;
     await initialize();
+    final chunks = splitForUtterances(text);
+    if (chunks.isEmpty) {
+      Future.microtask(() {
+        if (!_stopped) onParagraphComplete?.call();
+      });
+      return;
+    }
+    _pendingChunks = chunks;
+    _chunkCursor = 0;
+    _chunkCharBase = 0;
     await _tts.setSpeechRate(_mapRate(speed));
-    await _tts.speak(text);
+    await _tts.speak(chunks.first);
   }
 
   @override
@@ -127,16 +215,24 @@ class DeviceTtsEngine implements WordProgressTtsEngine {
 
   @override
   Future<void> pause() async {
+    _stopped = true;
+    _pendingChunks = const [];
     await _tts.pause();
   }
 
   @override
   Future<void> stop() async {
+    _stopped = true;
+    _pendingChunks = const [];
+    _chunkCursor = 0;
+    _chunkCharBase = 0;
     await _tts.stop();
   }
 
   @override
   Future<void> dispose() async {
+    _stopped = true;
+    _pendingChunks = const [];
     await _tts.stop();
   }
 }

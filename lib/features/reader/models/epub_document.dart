@@ -69,6 +69,10 @@ class EpubBlock {
     this.imageAlt,
     this.tableRows = const [],
     this.footnotes = const [],
+    this.sourceBlockId,
+    this.sourceCharOffset = 0,
+    this.isContinuation = false,
+    this.prevBlockTypeOverride,
   });
 
   /// ID duy nhất dạng "ch0_b2" dùng để lưu vị trí đọc, highlight và ghi chú.
@@ -79,6 +83,20 @@ class EpubBlock {
   final String? imageAlt;
   final List<List<String>> tableRows;
   final List<InlineFootnote> footnotes;
+
+  /// ID gốc của đoạn văn trước khi tách trang (để khớp highlight & karaoke TTS xuyên trang).
+  final String? sourceBlockId;
+
+  /// Độ lệch ký tự của mảnh trang này bên trong đoạn văn gốc.
+  final int sourceCharOffset;
+
+  /// `true` nếu đây là phần tiếp nối của một đoạn văn dài sang trang sau (không thụt đầu dòng giả).
+  final bool isContinuation;
+
+  /// Loại khối liền trước trong chương gốc (giữ quy tắc không thụt đầu dòng sau tiêu đề xuyên qua biên trang).
+  final EpubBlockType? prevBlockTypeOverride;
+
+  String get canonicalId => sourceBlockId ?? id;
 
   String get plainText => runs.map((r) => r.text).join().trim();
 }

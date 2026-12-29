@@ -19,6 +19,7 @@ class BookPageTurnView extends StatefulWidget {
     required this.itemBuilder,
     required this.onPageChanged,
     this.onTapCenter,
+    this.contentSignature,
   });
 
   final PageController controller;
@@ -26,6 +27,10 @@ class BookPageTurnView extends StatefulWidget {
   final IndexedWidgetBuilder itemBuilder;
   final ValueChanged<int> onPageChanged;
   final VoidCallback? onTapCenter;
+
+  /// Chữ ký trạng thái nội dung (cỡ chữ, màu nền, highlight, từ karaoke đang đọc)
+  /// để chỉ dựng lại trang khi thực sự có thay đổi hiển thị.
+  final Object? contentSignature;
 
   @override
   State<BookPageTurnView> createState() => _BookPageTurnViewState();
@@ -47,6 +52,7 @@ class _BookPageTurnViewState extends State<BookPageTurnView>
   double _animTo = 0.0;
   bool _completeOnEnd = false;
   double _viewportWidth = 390.0;
+  bool _pendingCacheClear = false;
 
   // Cache widget trang để không build lại liên tục trong mỗi khung hình 60/120fps.
   final Map<int, Widget> _pageCache = {};
@@ -76,12 +82,17 @@ class _BookPageTurnViewState extends State<BookPageTurnView>
     }
     if (oldWidget.itemCount != widget.itemCount) {
       _pageCache.clear();
+      _pendingCacheClear = false;
       if (_currentIndex >= widget.itemCount && widget.itemCount > 0) {
         _currentIndex = widget.itemCount - 1;
       }
-    } else {
-      // Xóa cache nhẹ để cập nhật highlight/font/theme mới nhất.
-      _pageCache.clear();
+    } else if (widget.contentSignature == null ||
+        oldWidget.contentSignature != widget.contentSignature) {
+      if (_isDragging || _animController.isAnimating) {
+        _pendingCacheClear = true;
+      } else {
+        _pageCache.clear();
+      }
     }
   }
 
@@ -117,6 +128,10 @@ class _BookPageTurnViewState extends State<BookPageTurnView>
     if (status != AnimationStatus.completed) return;
     final target = _targetIndex;
     final commit = _completeOnEnd && target != null;
+    if (_pendingCacheClear) {
+      _pageCache.clear();
+      _pendingCacheClear = false;
+    }
     setState(() {
       if (commit) {
         _currentIndex = target;

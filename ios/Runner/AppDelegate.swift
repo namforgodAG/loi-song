@@ -40,6 +40,16 @@ import UIKit
       case "stopNowPlaying":
         self.clearNowPlaying()
         result(nil)
+      case "getAppStorageDir":
+        let fm = FileManager.default
+        let supportDir = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+          ?? fm.urls(for: .documentDirectory, in: .userDomainMask).first
+        if let dir = supportDir {
+          try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+          result(dir.path)
+        } else {
+          result(nil)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

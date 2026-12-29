@@ -116,7 +116,7 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
         overrideAuthor: _authorController.text,
         overrideCoverBytes: _coverBytes,
       );
-      widget.libraryStore.addBook(book);
+      await widget.libraryStore.addBookAndPersist(book);
       if (mounted) {
         Navigator.pop(
           context,
@@ -152,7 +152,7 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
         overrideAuthor: _authorController.text,
         overrideCoverBytes: _coverBytes,
       );
-      widget.libraryStore.addBook(book);
+      await widget.libraryStore.addBookAndPersist(book);
       if (mounted) {
         Navigator.pop(
           context,
@@ -169,20 +169,26 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
     }
   }
 
-  void _submitManual() {
+  Future<void> _submitManual() async {
     final title = _titleController.text.trim();
     if (title.isEmpty) {
       setState(() => _errorText = 'Vui lòng nhập tên sách.');
       return;
     }
-    final book = widget.libraryStore.importBook(
+    setState(() {
+      _isBusy = true;
+      _errorText = null;
+    });
+    final book = await widget.libraryStore.importBookAndPersist(
       title: title,
       author: _authorController.text,
       category: _selectedCategory,
       contentText: _contentController.text,
       coverImageBytes: _coverBytes,
     );
-    Navigator.pop(context, '${book.title} (${book.formatLabel})');
+    if (mounted) {
+      Navigator.pop(context, '${book.title} (${book.formatLabel})');
+    }
   }
 
   @override
@@ -548,7 +554,7 @@ class _ImportBookSheetState extends State<ImportBookSheet> {
                                   vertical: 13,
                                 ),
                               ),
-                              onPressed: _submitManual,
+                              onPressed: _isBusy ? null : _submitManual,
                               icon: const Icon(Icons.add_rounded, size: 18),
                               label: const Text('Thêm vào thư viện'),
                             ),

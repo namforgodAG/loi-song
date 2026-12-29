@@ -1,6 +1,8 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:xml/xml.dart';
 
@@ -12,6 +14,71 @@ import '../models/epub_document.dart';
 /// - Tự động trích xuất ảnh bìa (EPUB 3 `cover-image`, EPUB 2 `<meta name="cover">`, `<guide>`, fallback).
 /// - Giữ nguyên in đậm, in nghiêng, trích dẫn `blockquote`, tiêu đề, mục lục và hình ảnh (`<img>`, SVG `<image>`).
 class EpubParser {
+  static const int _maxCachedDocs = 4;
+  static final LinkedHashMap<String, EpubDocument> _docCache =
+      LinkedHashMap<String, EpubDocument>();
+
+  static String _fingerprintBytes(Uint8List bytes, {String? cacheKey}) {
+    final len = bytes.length;
+    var hash = len;
+    if (len > 0) {
+      final step = (len / 24).ceil().clamp(1, len);
+      for (var i = 0; i < len; i += step) {
+        hash = ((hash * 31) + bytes[i]) & 0x7fffffff;
+      }
+      hash = ((hash * 31) + bytes[len - 1]) & 0x7fffffff;
+    }
+    return '${cacheKey ?? 'bytes'}|$len|$hash';
+  }
+
+  static void _putCache(String key, EpubDocument doc) {
+    _docCache.remove(key);
+    if (_docCache.length >= _maxCachedDocs) {
+      _docCache.remove(_docCache.keys.first);
+    }
+    _docCache[key] = doc;
+  }
+
+  /// Xoá cache khi người dùng gỡ sách khỏi thư viện.
+  static void evictCache([String? bookId]) {
+    if (bookId == null) {
+      _docCache.clear();
+      return;
+    }
+    _docCache.removeWhere((k, _) => k.startsWith('$bookId|'));
+  }
+
+  /// Phân tích EPUB có lưu bộ nhớ đệm LRU (mở lại cùng cuốn sách tức thì 0ms).
+  static EpubDocument parseBytesCached(Uint8List bytes, {String? cacheKey}) {
+    final key = _fingerprintBytes(bytes, cacheKey: cacheKey);
+    final hit = _docCache.remove(key);
+    if (hit != null) {
+      _docCache[key] = hit;
+      return hit;
+    }
+    final parsed = parseBytes(bytes);
+    _putCache(key, parsed);
+    return parsed;
+  }
+
+  /// Phân tích EPUB bất đồng bộ trên isolate phụ cho tệp lớn (>48KB) để giao diện luôn mượt 60fps.
+  static Future<EpubDocument> parseBytesAsync(
+    Uint8List bytes, {
+    String? cacheKey,
+  }) async {
+    final key = _fingerprintBytes(bytes, cacheKey: cacheKey);
+    final hit = _docCache.remove(key);
+    if (hit != null) {
+      _docCache[key] = hit;
+      return hit;
+    }
+    final parsed = bytes.length > 48 * 1024
+        ? await compute(parseBytes, bytes)
+        : parseBytes(bytes);
+    _putCache(key, parsed);
+    return parsed;
+  }
+
   static const Map<String, String> _htmlEntities = {
     'nbsp': ' ',
     'mdash': '—',
@@ -100,12 +167,23 @@ class EpubParser {
   };
 
   static Future<EpubDocument> loadFromAsset(String assetPath) async {
+    final cached = _docCache.remove('asset|$assetPath');
+    if (cached != null) {
+      _docCache['asset|$assetPath'] = cached;
+      return cached;
+    }
     final byteData = await rootBundle.load(assetPath);
-    final bytes = byteData.buffer.asUint8List(
-      byteData.offsetInBytes,
-      byteData.lengthInBytes,
+    final bytes = Uint8List.fromList(
+      byteData.buffer.asUint8List(
+        byteData.offsetInBytes,
+        byteData.lengthInBytes,
+      ),
     );
-    return parseBytes(bytes);
+    final parsed = bytes.length > 48 * 1024
+        ? await compute(parseBytes, bytes)
+        : parseBytes(bytes);
+    _putCache('asset|$assetPath', parsed);
+    return parsed;
   }
 
   static EpubDocument parseBytes(Uint8List bytes) {

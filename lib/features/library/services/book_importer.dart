@@ -86,7 +86,7 @@ class BookImporter {
 
     switch (format) {
       case BookFileFormat.epub:
-        final doc = EpubParser.parseBytes(bytes);
+        final doc = EpubParser.parseBytesCached(bytes, cacheKey: nowId);
         final firstParagraphs = doc.chapters
             .expand((ch) => ch.blocks)
             .map((b) => b.plainText)

@@ -195,7 +195,10 @@ class CrossLibrarySearch {
     final list = <_IndexedChapter>[];
     if (book.epubBytes != null && book.epubBytes!.isNotEmpty) {
       try {
-        final doc = EpubParser.parseBytes(book.epubBytes!);
+        final doc = EpubParser.parseBytesCached(
+          book.epubBytes!,
+          cacheKey: book.id,
+        );
         for (final ch in doc.chapters) {
           final paras = ch.blocks
               .map((b) => b.plainText)
@@ -220,7 +223,10 @@ class CrossLibrarySearch {
     return list;
   }
 
-  static void clearCacheForBook(String bookId) => _cache.remove(bookId);
+  static void clearCacheForBook(String bookId) {
+    _cache.remove(bookId);
+    EpubParser.evictCache(bookId);
+  }
 }
 
 class _IndexedChapter {

@@ -56,4 +56,33 @@ class Book {
 
   /// Nguồn nhập sách (Thiết bị, URL, Nhập tay, Thư viện mẫu...).
   final String? sourceLabel;
+
+  Book copyWith({
+    int? currentChapter,
+    double? progress,
+    int? totalChapters,
+    Uint8List? coverImageBytes,
+  }) {
+    return Book(
+      id: id,
+      title: title,
+      author: author,
+      category: category,
+      description: description,
+      totalChapters: totalChapters ?? this.totalChapters,
+      currentChapter: currentChapter ?? this.currentChapter,
+      progress: progress ?? this.progress,
+      coverStartColor: coverStartColor,
+      coverEndColor: coverEndColor,
+      sampleParagraphs: sampleParagraphs,
+      hasAudio: hasAudio,
+      epubAssetPath: epubAssetPath,
+      epubBytes: epubBytes,
+      coverImageBytes: coverImageBytes ?? this.coverImageBytes,
+      originalHtml: originalHtml,
+      originalBytes: originalBytes,
+      formatLabel: formatLabel,
+      sourceLabel: sourceLabel,
+    );
+  }
 }

@@ -157,11 +157,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (gStore == null || !mounted) return;
     if (gStore.activeBook?.id == widget.book.id &&
         gStore.activeChapterIndex != _chapterIndex) {
+      final nextChapter = gStore.activeChapterIndex;
+      final targetPage = _firstPageOfChapter(nextChapter);
       setState(() {
-        _chapterIndex = gStore.activeChapterIndex;
-        _pageIndex = _firstPageOfChapter(_chapterIndex);
+        _chapterIndex = nextChapter;
+        _pageIndex = targetPage;
+        _webPageIndex = 0;
+        _webStartAtLastPage = false;
       });
-      _saveCurrentPosition(_chapterIndex);
+      _saveCurrentPosition(nextChapter);
+      if (_settings.layoutMode == ReaderLayoutMode.paged &&
+          _pageController.hasClients) {
+        _pageController.jumpToPage(targetPage);
+      } else if (_scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
     }
   }
 
@@ -171,11 +181,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
     var next = _chapterIndex + 1;
     while (next < doc.chapters.length) {
       final hasReadable = doc.chapters[next].blocks.any(
-        (b) => b.type != EpubBlockType.image && b.plainText.isNotEmpty,
+        TtsController.isSpeakableBlock,
       );
       if (hasReadable) {
         _jumpToChapter(next);
-        await _ttsController.playAt(0);
+        await _ttsController.playAt(0, fromCompletion: true);
         return true;
       }
       next++;
@@ -249,7 +259,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _scrollToActiveBlock(String blockId) {
     if (_settings.layoutMode == ReaderLayoutMode.paged && _pages.isNotEmpty) {
       final target = _pages.indexWhere(
-        (p) => p.blocks.any((b) => b.id == blockId),
+        (p) => p.blocks.any(
+          (b) => b.id == blockId || b.canonicalId == blockId,
+        ),
       );
       if (target >= 0 && target != _pageIndex && _pageController.hasClients) {
         _pageController.jumpToPage(target);
@@ -426,14 +438,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
     try {
       final Future<EpubDocument> docFuture;
       if (widget.book.epubBytes != null) {
-        docFuture = Future<EpubDocument>(() {
-          final parsed = EpubParser.parseBytes(widget.book.epubBytes!);
+        docFuture = () async {
+          final parsed = await EpubParser.parseBytesAsync(
+            widget.book.epubBytes!,
+            cacheKey: widget.book.id,
+          );
           if (parsed.chapters.isEmpty ||
               parsed.chapters.every((c) => c.blocks.isEmpty)) {
             return _buildLocalFallbackDocument();
           }
           return parsed;
-        });
+        }();
       } else if (widget.book.epubAssetPath != null) {
         docFuture = EpubParser.loadFromAsset(widget.book.epubAssetPath!);
       } else {
@@ -464,8 +479,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
       final hasImportedOriginal = OriginalDocumentView.isSupported &&
           ((widget.book.originalHtml?.isNotEmpty ?? false) ||
-              (widget.book.epubBytes != null &&
-                  doc.chapters.isNotEmpty &&
+              (doc.chapters.isNotEmpty &&
                   (doc.chapters[initialChapter].rawHtml?.isNotEmpty ?? false)));
 
       if (!mounted) return;
@@ -544,12 +558,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final total = (doc == null || doc.chapters.isEmpty)
         ? 1
         : doc.chapters.length;
+    final prog = (chapterIndex + 1) / total;
+    widget.libraryStore?.updateReadingProgress(
+      widget.book.id,
+      currentChapter: chapterIndex + 1,
+      progress: prog,
+    );
     return ReaderStorage.savePosition(
       widget.book.id,
       ReadingPosition(
         chapterIndex: chapterIndex,
         blockIndex: blockIndex,
-        progress: (chapterIndex + 1) / total,
+        progress: prog,
       ),
     );
   }
@@ -560,8 +580,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (!_ownsTtsController && widget.globalAudioStore != null) {
       widget.globalAudioStore!.updateActiveChapter(index);
     } else {
-      _ttsController.setChapterBlocks(doc.chapters[index].blocks);
+      final wasPlaying = _ttsController.isPlaying;
+      _ttsController.setChapterBlocks(
+        doc.chapters[index].blocks,
+        resetIndex: true,
+      );
       _ttsController.updateMetadata(chapterTitle: doc.chapters[index].title);
+      if (wasPlaying) {
+        _ttsController.playAt(0);
+      }
     }
   }
 
@@ -644,6 +671,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _settings.layoutMode != ReaderLayoutMode.paged;
     setState(() {
       _settings = next;
+      if (switchedToPaged) {
+        _webPageIndex = 0;
+        _webStartAtLastPage = false;
+      }
     });
     ReaderStorage.saveSettings(next);
 
@@ -1273,6 +1304,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
                     ? BookPageTurnView(
                         controller: _pageController,
                         itemCount: pages.length,
+                        contentSignature: Object.hash(
+                          _settings,
+                          widget.currentThemeMode,
+                          _highlights.length,
+                          _ttsController.isVisible
+                              ? _ttsController.activeBlockId
+                              : null,
+                          _ttsController.isVisible
+                              ? _ttsController.activeWordRange
+                              : null,
+                        ),
                         onTapCenter: () =>
                             setState(() => _showChrome = !_showChrome),
                         onPageChanged: _handlePageChanged,
@@ -1296,26 +1338,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
                             keyForBlock: _keyForBlock,
                             onBlockTap: (block) {
                               if (_ttsController.isVisible) {
-                                _ttsController.playBlockById(block.id);
+                                _ttsController.playBlockById(
+                                  block.canonicalId,
+                                  charOffset: block.sourceCharOffset,
+                                );
                               } else {
                                 _openHighlightSheet(block);
                               }
                             },
                             onSpeakFromOffset: (block, offset) =>
                                 _ttsController.playBlockById(
-                                  block.id,
-                                  charOffset: offset,
+                                  block.canonicalId,
+                                  charOffset: block.sourceCharOffset + offset,
                                 ),
                             onFootnoteTap: _showFootnote,
                             onPhraseHighlight: (block, text, start, end) =>
                                 _openHighlightSheet(
                                   block,
                                   selectedText: text,
-                                  startOffset: start,
-                                  endOffset: end,
+                                  startOffset: block.sourceCharOffset + start,
+                                  endOffset: block.sourceCharOffset + end,
                                 ),
                             onPhraseCrossRef: _openCrossLibrarySearch,
-                        onPhraseQuote: _openQuoteShareSheet,
+                            onPhraseQuote: _openQuoteShareSheet,
                             onCrossRefTap: _openCrossReference,
                             bottomPadding: _ttsController.isVisible ? 205 : 135,
                             footer: Padding(
@@ -1671,7 +1716,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                               _BottomLayoutModeChip(
                                                 icon: Icons.swap_vert_rounded,
                                                 label: 'Cuộn',
-                                                selected: !isPagedActive,
+                                                selected: !isPagedLayout,
                                                 palette: palette,
                                                 onTap: () =>
                                                     _setLayoutModeFromBar(
@@ -1682,7 +1727,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                                 icon:
                                                     Icons.auto_stories_rounded,
                                                 label: 'Lật trang',
-                                                selected: isPagedActive,
+                                                selected: isPagedLayout,
                                                 palette: palette,
                                                 onTap: () =>
                                                     _setLayoutModeFromBar(
@@ -1850,7 +1895,9 @@ class _ChapterContentView extends StatelessWidget {
               context,
               palette,
               chapter.blocks[i],
-              prevBlockType: i > 0 ? chapter.blocks[i - 1].type : null,
+              prevBlockType:
+                  chapter.blocks[i].prevBlockTypeOverride ??
+                  (i > 0 ? chapter.blocks[i - 1].type : null),
             ),
             const SizedBox(height: 16),
           ],
@@ -2160,8 +2207,22 @@ class _ChapterContentView extends StatelessWidget {
       );
     }
 
-    final isSpoken = activeTtsBlockId == block.id;
-    final spokenWord = isSpoken ? activeWordRange : null;
+    final isSpoken =
+        activeTtsBlockId != null &&
+        (activeTtsBlockId == block.id ||
+            activeTtsBlockId == block.canonicalId);
+    (int start, int end)? spokenWord;
+    if (isSpoken && activeWordRange != null) {
+      final adjStart = activeWordRange!.$1 - block.sourceCharOffset;
+      final adjEnd = activeWordRange!.$2 - block.sourceCharOffset;
+      final rawLen = block.runs.fold<int>(0, (s, r) => s + r.text.length);
+      if (adjEnd > 0 && adjStart < rawLen) {
+        spokenWord = (
+          adjStart.clamp(0, rawLen),
+          adjEnd.clamp(0, rawLen),
+        );
+      }
+    }
 
     if (block.type == EpubBlockType.poetry) {
       return Container(
@@ -2183,7 +2244,7 @@ class _ChapterContentView extends StatelessWidget {
             height: settings.lineHeight + 0.12,
           ),
           textAlign: TextAlign.left,
-          highlight: highlights[block.id],
+          highlight: highlights[block.id] ?? highlights[block.canonicalId],
           spokenWord: spokenWord,
         ),
       );
@@ -2214,7 +2275,7 @@ class _ChapterContentView extends StatelessWidget {
           textAlign: settings.textAlign == ReaderTextAlign.center
               ? TextAlign.center
               : TextAlign.left,
-          highlight: highlights[block.id],
+          highlight: highlights[block.id] ?? highlights[block.canonicalId],
           spokenWord: spokenWord,
         ),
       );
@@ -2242,17 +2303,35 @@ class _ChapterContentView extends StatelessWidget {
             height: 1.55,
           ),
           textAlign: TextAlign.left,
-          highlight: highlights[block.id],
+          highlight: highlights[block.id] ?? highlights[block.canonicalId],
           spokenWord: spokenWord,
         ),
       );
     }
 
-    final highlight = highlights[block.id];
+    final rawHighlight = highlights[block.id] ?? highlights[block.canonicalId];
+    final highlight =
+        (rawHighlight != null &&
+            block.sourceCharOffset > 0 &&
+            rawHighlight.startOffset != null &&
+            rawHighlight.endOffset != null)
+        ? ReaderHighlight(
+            blockId: rawHighlight.blockId,
+            chapterIndex: rawHighlight.chapterIndex,
+            excerpt: rawHighlight.excerpt,
+            color: rawHighlight.color,
+            note: block.isContinuation ? null : rawHighlight.note,
+            selectedText: rawHighlight.selectedText,
+            startOffset: rawHighlight.startOffset! - block.sourceCharOffset,
+            endOffset: rawHighlight.endOffset! - block.sourceCharOffset,
+          )
+        : rawHighlight;
     final refs = CrossReferencesData.matchInText(block.plainText);
     final hasWholeBlockHighlight =
         highlight != null && !highlight.isPhraseHighlight;
-    final shouldIndent = block.type == EpubBlockType.paragraph &&
+    final shouldIndent =
+        block.type == EpubBlockType.paragraph &&
+        !block.isContinuation &&
         prevBlockType != EpubBlockType.heading;
 
     final content = _buildSelectableText(

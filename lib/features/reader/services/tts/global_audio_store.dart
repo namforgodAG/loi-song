@@ -97,17 +97,21 @@ class GlobalAudioStore extends ChangeNotifier {
     if (doc == null || doc.chapters.isEmpty) return;
     final safe = chapterIndex.clamp(0, doc.chapters.length - 1);
     if (safe == _activeChapterIndex) return;
+    final wasPlaying = _controller?.isPlaying ?? false;
     _activeChapterIndex = safe;
-    _syncChapterToController();
+    _syncChapterToController(resetIndex: true);
     notifyListeners();
+    if (wasPlaying && _controller != null) {
+      _controller!.playAt(0);
+    }
   }
 
-  void _syncChapterToController() {
+  void _syncChapterToController({bool resetIndex = false}) {
     final doc = _activeDocument;
     final ctrl = _controller;
     if (doc == null || ctrl == null || doc.chapters.isEmpty) return;
     final ch = doc.chapters[_activeChapterIndex];
-    ctrl.setChapterBlocks(ch.blocks);
+    ctrl.setChapterBlocks(ch.blocks, resetIndex: resetIndex);
     ctrl.updateMetadata(chapterTitle: ch.title);
   }
 
@@ -121,13 +125,13 @@ class GlobalAudioStore extends ChangeNotifier {
       var nextIdx = _activeChapterIndex + 1;
       while (nextIdx < doc.chapters.length) {
         final hasReadable = doc.chapters[nextIdx].blocks.any(
-          (b) => b.type != EpubBlockType.image && b.plainText.isNotEmpty,
+          TtsController.isSpeakableBlock,
         );
         if (hasReadable) {
           _activeChapterIndex = nextIdx;
-          _syncChapterToController();
+          _syncChapterToController(resetIndex: true);
           notifyListeners();
-          await ctrl.playAt(0);
+          await ctrl.playAt(0, fromCompletion: true);
           return true;
         }
         nextIdx++;
