@@ -247,6 +247,60 @@ class ReaderSettingsSheet extends StatelessWidget {
               ),
               const SizedBox(height: AppSpacing.md),
 
+              // Căn lề trang (Margin / Padding so với màn hình, mặc định 0.5)
+              Row(
+                children: [
+                  Text(
+                    'Căn lề trang (${settings.pageMargin.toStringAsFixed(1)})',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const Spacer(),
+                  if ((settings.pageMargin - 0.5).abs() > 0.04)
+                    TextButton(
+                      onPressed: () => onSettingsChanged(
+                        settings.copyWith(pageMargin: 0.5),
+                      ),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 30),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text(
+                        'Mặc định 0.5',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+              Row(
+                children: [
+                  Icon(
+                    Icons.fit_screen_outlined,
+                    size: 18,
+                    color: palette.textSecondary,
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: settings.pageMargin.clamp(0.1, 1.0),
+                      min: 0.1,
+                      max: 1.0,
+                      divisions: 9,
+                      label: settings.pageMargin.toStringAsFixed(1),
+                      onChanged: (value) => onSettingsChanged(
+                        settings.copyWith(
+                          pageMargin: double.parse(value.toStringAsFixed(1)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.padding_rounded,
+                    size: 18,
+                    color: palette.textSecondary,
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+
               // Kiểu đọc: Cuộn dọc / Lật trang
               Row(
                 children: [
@@ -256,11 +310,18 @@ class ReaderSettingsSheet extends StatelessWidget {
                   ),
                   const Spacer(),
                   SegmentedButton<ReaderLayoutMode>(
-                    segments: ReaderLayoutMode.values
-                        .map(
-                          (m) => ButtonSegment(value: m, label: Text(m.label)),
-                        )
-                        .toList(),
+                    segments: const [
+                      ButtonSegment(
+                        value: ReaderLayoutMode.scroll,
+                        icon: Icon(Icons.swap_vert_rounded, size: 16),
+                        label: Text('Cuộn dọc'),
+                      ),
+                      ButtonSegment(
+                        value: ReaderLayoutMode.paged,
+                        icon: Icon(Icons.auto_stories_rounded, size: 16),
+                        label: Text('Lật trang'),
+                      ),
+                    ],
                     selected: {settings.layoutMode},
                     showSelectedIcon: false,
                     onSelectionChanged: (selection) => onSettingsChanged(

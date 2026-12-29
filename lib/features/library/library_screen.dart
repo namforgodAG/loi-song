@@ -9,6 +9,7 @@ import '../../data/state/community_store.dart';
 import '../../data/state/library_store.dart';
 import '../offline/offline_library_service.dart';
 import '../reader/reader_screen.dart';
+import '../reader/services/tts/global_audio_store.dart';
 import '../reader/services/tts/tts_settings_store.dart';
 import '../video/models/video_lesson.dart';
 import '../video/video_player_screen.dart';
@@ -26,6 +27,7 @@ class LibraryScreen extends StatefulWidget {
     required this.offlineService,
     required this.ttsSettingsStore,
     required this.onQuoteSentToGroup,
+    this.globalAudioStore,
   });
 
   final ReadingThemeMode currentThemeMode;
@@ -35,6 +37,7 @@ class LibraryScreen extends StatefulWidget {
   final OfflineLibraryService offlineService;
   final TtsSettingsStore ttsSettingsStore;
   final VoidCallback onQuoteSentToGroup;
+  final GlobalAudioStore? globalAudioStore;
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -236,7 +239,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
           communityStore: widget.communityStore,
           libraryStore: widget.libraryStore,
           voiceName: widget.ttsSettingsStore.voiceId,
-          ttsEngine: widget.ttsSettingsStore.buildEngine(bookId: book.id),
+          ttsEngine: widget.globalAudioStore == null
+              ? widget.ttsSettingsStore.buildEngine(bookId: book.id)
+              : null,
+          ttsSettingsStore: widget.ttsSettingsStore,
+          globalAudioStore: widget.globalAudioStore,
           onQuoteSentToGroup: widget.onQuoteSentToGroup,
         ),
       ),
@@ -270,15 +277,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
             children: [
               Row(
                 children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.asset(
+                      'assets/images/thien_thu_logo.png',
+                      width: 36,
+                      height: 36,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Chào buổi sáng, Minh',
-                          style: Theme.of(context).textTheme.bodySmall,
+                          'Thiên Thư',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 1),
                         Text(
                           'Thư viện',
                           style: Theme.of(context).textTheme.headlineMedium,

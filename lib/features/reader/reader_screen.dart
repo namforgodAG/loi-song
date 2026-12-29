@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -12,12 +13,15 @@ import 'models/cross_reference.dart';
 import 'models/epub_document.dart';
 import 'models/reader_settings.dart';
 import 'services/cross_library_search.dart';
+import 'services/epub_paginator.dart';
 import 'services/epub_parser.dart';
 import 'services/reader_storage.dart';
 import 'services/tts/bible_reference_tts_normalizer.dart';
 import 'services/tts/device_tts_engine.dart';
+import 'services/tts/global_audio_store.dart';
 import 'services/tts/tts_controller.dart';
 import 'services/tts/tts_engine.dart';
+import 'services/tts/tts_settings_store.dart';
 import 'widgets/cross_reference_sheet.dart';
 import 'widgets/original_document_view.dart';
 import 'widgets/page_curl_view.dart';
@@ -25,11 +29,13 @@ import 'widgets/reader_settings_sheet.dart';
 import 'widgets/reader_toc_sheet.dart';
 import 'widgets/transparent_footnote_dialog.dart';
 import 'widgets/tts_player_bar.dart';
+import 'widgets/voice_picker_sheet.dart';
 
-/// Màn hình đọc sách lấy cảm hứng từ Apple Books:
-/// - Hiển thị EPUB thật (đậm, nghiêng, trích dẫn, mục lục, hình ảnh).
-/// - Nghe sách tiếng Việt (TTS) với tô sáng từng từ & chạy nền màn hình khoá / Dynamic Island.
-/// - Bôi đen cụm từ để highlight, tham chiếu chéo TẤT CẢ sách trong thư viện & liên kết Internet.
+/// Màn hình đọc sách tích hợp:
+/// - **Đọc EPUB chuẩn Apple Books**: phân trang CSS Multi-Column trong chế độ `Gốc`,
+///   phân trang thông minh `keep-with-next` + cuộn giấy 3D trong chế độ `Êm`, chú thích pop-up tại chỗ.
+/// - **Nghe sách kiểu Lazibook**: nghe xuyên suốt toàn app (`GlobalAudioStore`), tự chuyển chương,
+///   tải trước đoạn kế tiếp, hẹn giờ tắt giảm âm lượng dần, chạm đoạn nào "Nghe từ đây", Audio Bookmark.
 class ReaderScreen extends StatefulWidget {
   const ReaderScreen({
     super.key,
@@ -42,6 +48,8 @@ class ReaderScreen extends StatefulWidget {
     this.libraryStore,
     this.voiceName,
     this.onQuoteSentToGroup,
+    this.ttsSettingsStore,
+    this.globalAudioStore,
   });
 
   final Book book;
@@ -53,6 +61,8 @@ class ReaderScreen extends StatefulWidget {
   final LibraryStore? libraryStore;
   final String? voiceName;
   final VoidCallback? onQuoteSentToGroup;
+  final TtsSettingsStore? ttsSettingsStore;
+  final GlobalAudioStore? globalAudioStore;
 
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
@@ -67,40 +77,123 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   ReaderSettings _settings = const ReaderSettings();
   int _chapterIndex = 0;
+  int _pageIndex = 0;
+  int _webPageIndex = 0;
+  int _webTotalPages = 1;
   List<ReaderBookmark> _bookmarks = [];
   Map<String, ReaderHighlight> _highlights = {};
 
   late final PageController _pageController;
   final ScrollController _scrollController = ScrollController();
-  late final TtsController _ttsController;
+  late TtsController _ttsController;
+  bool _ownsTtsController = true;
   final Map<String, GlobalKey> _blockKeys = {};
+
+  List<BookPageSlice> _pages = const [];
+  String _pagesKey = '';
+
+  String _lastVoiceSignature = '';
 
   List<Book> get _allLibraryBooks =>
       widget.libraryStore?.books ?? MockData.books;
+
+  String get _voiceSignature {
+    final s = widget.ttsSettingsStore;
+    if (s == null) return '';
+    return '${s.provider.name}|${s.voiceId}|${s.serverUrl}|${s.apiKey}|${s.deviceVoiceName}';
+  }
+
+  String get _voiceLabel =>
+      widget.ttsSettingsStore?.shortLabel ??
+      '${_ttsController.voiceName} · Miền Nam';
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController();
     _ttsController = TtsController(
-      engine: widget.ttsEngine ?? DeviceTtsEngine(),
+      engine: widget.ttsEngine ??
+          widget.ttsSettingsStore?.buildEngine(bookId: widget.book.id) ??
+          DeviceTtsEngine(),
       bookTitle: widget.book.title,
       author: widget.book.author,
       chapterTitle: widget.book.title,
-      voiceName: widget.voiceName ?? 'Thục Đoan',
+      voiceName:
+          widget.voiceName ?? widget.ttsSettingsStore?.voiceId ?? 'Thục Đoan',
     );
     _ttsController.onActiveBlockChanged = _scrollToActiveBlock;
+    _ttsController.onChapterComplete = _handleAutoNextChapter;
     _ttsController.addListener(_handleTtsChanged);
+    _lastVoiceSignature = _voiceSignature;
+    widget.ttsSettingsStore?.addListener(_handleVoiceSettingsChanged);
     _initializeReader();
   }
 
   @override
   void dispose() {
+    widget.ttsSettingsStore?.removeListener(_handleVoiceSettingsChanged);
+    widget.globalAudioStore?.removeListener(_handleGlobalAudioChanged);
     _ttsController.removeListener(_handleTtsChanged);
-    _ttsController.dispose();
+    if (_ownsTtsController) {
+      _ttsController.onChapterComplete = null;
+      _ttsController.dispose();
+    } else {
+      _ttsController.onActiveBlockChanged = null;
+    }
     _pageController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _handleGlobalAudioChanged() {
+    final gStore = widget.globalAudioStore;
+    if (gStore == null || !mounted) return;
+    if (gStore.activeBook?.id == widget.book.id &&
+        gStore.activeChapterIndex != _chapterIndex) {
+      setState(() {
+        _chapterIndex = gStore.activeChapterIndex;
+        _pageIndex = _firstPageOfChapter(_chapterIndex);
+      });
+      _saveCurrentPosition(_chapterIndex);
+    }
+  }
+
+  Future<bool> _handleAutoNextChapter() async {
+    final doc = _document;
+    if (doc == null || _chapterIndex + 1 >= doc.chapters.length) {
+      return false;
+    }
+    final next = _chapterIndex + 1;
+    _jumpToChapter(next);
+    await _ttsController.playAt(0);
+    return true;
+  }
+
+  void _handleVoiceSettingsChanged() {
+    if (!_ownsTtsController) return;
+    final store = widget.ttsSettingsStore;
+    if (store == null) return;
+    final sig = _voiceSignature;
+    if (sig == _lastVoiceSignature) return;
+    _lastVoiceSignature = sig;
+    _ttsController.swapEngine(
+      store.buildEngine(bookId: widget.book.id),
+      voiceName: store.provider == TtsProviderType.device
+          ? 'Giọng máy'
+          : store.voiceId,
+    );
+    if (mounted) setState(() {});
+  }
+
+  void _openVoicePicker() {
+    final store = widget.ttsSettingsStore;
+    if (store == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Mở sách từ Thư viện để đổi giọng đọc.')),
+      );
+      return;
+    }
+    showVoicePickerSheet(context, store: store);
   }
 
   void _handleTtsChanged() {
@@ -108,6 +201,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 
   void _scrollToActiveBlock(String blockId) {
+    if (_settings.layoutMode == ReaderLayoutMode.paged && _pages.isNotEmpty) {
+      final target = _pages.indexWhere(
+        (p) => p.blocks.any((b) => b.id == blockId),
+      );
+      if (target >= 0 && target != _pageIndex && _pageController.hasClients) {
+        _pageController.jumpToPage(target);
+        _handlePageChanged(target);
+        return;
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final key = _blockKeys[blockId];
       final ctx = key?.currentContext;
@@ -121,6 +224,79 @@ class _ReaderScreenState extends State<ReaderScreen> {
       }
     });
   }
+
+  /// Chia các chương thành trang sách chuẩn Apple Books thông qua [EpubPaginator].
+  List<BookPageSlice> _ensurePages(Size size) {
+    final doc = _document;
+    if (doc == null) return const [];
+    final key =
+        '${identityHashCode(doc)}|${size.width.round()}x${size.height.round()}|${_settings.fontSize}|${_settings.lineHeight}|${_settings.pageMargin}';
+    if (key == _pagesKey && _pages.isNotEmpty) return _pages;
+
+    final pages = EpubPaginator.paginate(
+      document: doc,
+      width: size.width,
+      height: size.height,
+      settings: _settings,
+    );
+    _pages = pages;
+    _pagesKey = key;
+    return pages;
+  }
+
+  int _firstPageOfChapter(int chapter) {
+    final i = _pages.indexWhere((p) => p.chapterIndex == chapter);
+    return i < 0 ? 0 : i;
+  }
+
+  void _handlePageChanged(int index) {
+    if (index < 0 || index >= _pages.length) return;
+    final page = _pages[index];
+    final chapterChanged = page.chapterIndex != _chapterIndex;
+    setState(() {
+      _pageIndex = index;
+      _chapterIndex = page.chapterIndex;
+    });
+    if (chapterChanged) {
+      _syncChapterBlocks(page.chapterIndex);
+      _saveCurrentPosition(page.chapterIndex);
+    }
+  }
+
+  void _jumpToChapterPageAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pages.isEmpty) return;
+      final target = _firstPageOfChapter(_chapterIndex);
+      _pageIndex = target;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(target);
+      }
+      setState(() {});
+    });
+  }
+
+  /// Bấm vào số chú thích → pop-up kính mờ ngay tại chỗ, không nhảy trang.
+  void _showFootnote(EpubBlock block, String footnoteId) {
+    String? content;
+    for (final f in block.footnotes) {
+      if (f.id == footnoteId) content = f.content;
+    }
+    content ??= _document?.allFootnotes[footnoteId];
+    if (content == null) {
+      final frag = footnoteId.split('#').last;
+      content = _document?.allFootnotes[frag];
+    }
+    if (content == null || content.isEmpty) return;
+    showTransparentFootnote(
+      context,
+      content: content,
+      fontFamily: _settings.fontFamily.fontName,
+      fontSize: (_settings.fontSize - 1).clamp(13.5, 19.0),
+    );
+  }
+
+  static String _cssHex(Color c) =>
+      '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
   GlobalKey _keyForBlock(String blockId) {
     return _blockKeys.putIfAbsent(blockId, () => GlobalKey());
@@ -244,6 +420,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
                   (doc.chapters[initialChapter].rawHtml?.isNotEmpty ?? false)));
 
       if (!mounted) return;
+      final gStore = widget.globalAudioStore;
+      if (gStore != null && doc.chapters.isNotEmpty) {
+        final old = _ttsController;
+        final attached = gStore.attachSession(
+          book: widget.book,
+          document: doc,
+          chapterIndex: initialChapter,
+          overrideEngine: widget.ttsEngine,
+          overrideVoiceName: widget.voiceName,
+        );
+        if (!identical(attached, old)) {
+          old.removeListener(_handleTtsChanged);
+          old.onActiveBlockChanged = null;
+          old.onChapterComplete = null;
+          if (_ownsTtsController) old.dispose();
+          _ttsController = attached;
+          _ownsTtsController = false;
+          _ttsController.onActiveBlockChanged = _scrollToActiveBlock;
+          _ttsController.addListener(_handleTtsChanged);
+          gStore.addListener(_handleGlobalAudioChanged);
+        }
+      } else if (doc.chapters.isNotEmpty) {
+        _ttsController.setChapterBlocks(doc.chapters[initialChapter].blocks);
+        _ttsController.updateMetadata(
+          chapterTitle: doc.chapters[initialChapter].title,
+        );
+      }
+
       setState(() {
         _document = doc;
         _settings = settings;
@@ -253,17 +457,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _useOriginalDesign = hasImportedOriginal;
         _loading = false;
       });
-      if (doc.chapters.isNotEmpty) {
-        _ttsController.setChapterBlocks(doc.chapters[initialChapter].blocks);
-      }
 
-      if (_settings.layoutMode == ReaderLayoutMode.paged &&
-          initialChapter > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_pageController.hasClients) {
-            _pageController.jumpToPage(initialChapter);
-          }
-        });
+      if (settings.layoutMode == ReaderLayoutMode.paged) {
+        _jumpToChapterPageAfterLayout();
       }
     } catch (e) {
       if (!mounted) return;
@@ -280,7 +476,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   double get _overallProgress {
     final doc = _document;
     if (doc == null || doc.chapters.isEmpty) return 0;
-    return (_chapterIndex + 1) / doc.chapters.length;
+    final showOriginal = _useOriginalDesign && _activeOriginalHtml != null;
+    if (showOriginal &&
+        _settings.layoutMode == ReaderLayoutMode.paged &&
+        _webTotalPages > 1) {
+      return ((_webPageIndex + 1) / _webTotalPages).clamp(0.0, 1.0);
+    }
+    if (!showOriginal &&
+        _settings.layoutMode == ReaderLayoutMode.paged &&
+        _pages.isNotEmpty) {
+      return ((_pageIndex + 1) / _pages.length).clamp(0.0, 1.0);
+    }
+    return ((_chapterIndex + 1) / doc.chapters.length).clamp(0.0, 1.0);
   }
 
   Future<void> _saveCurrentPosition(int chapterIndex, {int blockIndex = 0}) {
@@ -301,20 +508,54 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _syncChapterBlocks(int index) {
     final doc = _document;
     if (doc == null || index < 0 || index >= doc.chapters.length) return;
-    _ttsController.setChapterBlocks(doc.chapters[index].blocks);
+    if (!_ownsTtsController && widget.globalAudioStore != null) {
+      widget.globalAudioStore!.updateActiveChapter(index);
+    } else {
+      _ttsController.setChapterBlocks(doc.chapters[index].blocks);
+      _ttsController.updateMetadata(chapterTitle: doc.chapters[index].title);
+    }
+  }
+
+  void _saveAudioBookmark() {
+    final doc = _document;
+    if (doc == null || doc.chapters.isEmpty) return;
+    final chapter = doc.chapters[_chapterIndex];
+    final excerpt = _ttsController.activeBlockText.trim();
+    final shortExcerpt = excerpt.isEmpty
+        ? chapter.title
+        : (excerpt.length > 48 ? '${excerpt.substring(0, 48)}…' : excerpt);
+    final label = '🎧 ${chapter.title}: “$shortExcerpt”';
+    setState(() {
+      _bookmarks.add(
+        ReaderBookmark(
+          chapterIndex: _chapterIndex,
+          chapterTitle: label,
+          createdAtIso: DateTime.now().toIso8601String(),
+        ),
+      );
+    });
+    ReaderStorage.saveBookmarks(widget.book.id, _bookmarks);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Đã lưu khoảnh khắc đang nghe vào Đánh dấu.')),
+    );
   }
 
   void _jumpToChapter(int index) {
     final doc = _document;
     if (doc == null || index < 0 || index >= doc.chapters.length) return;
-    setState(() => _chapterIndex = index);
+    final targetPage = _firstPageOfChapter(index);
+    setState(() {
+      _chapterIndex = index;
+      _pageIndex = targetPage;
+      _webPageIndex = 0;
+    });
     _syncChapterBlocks(index);
     _saveCurrentPosition(index);
 
     if (_settings.layoutMode == ReaderLayoutMode.paged &&
         _pageController.hasClients) {
       _pageController.animateToPage(
-        index,
+        targetPage,
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutCubic,
       );
@@ -351,16 +592,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final switchedToPaged =
         next.layoutMode == ReaderLayoutMode.paged &&
         _settings.layoutMode != ReaderLayoutMode.paged;
-    setState(() => _settings = next);
+    setState(() {
+      _settings = next;
+    });
     ReaderStorage.saveSettings(next);
 
-    if (switchedToPaged) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_pageController.hasClients) {
-          _pageController.jumpToPage(_chapterIndex);
-        }
-      });
+    if (switchedToPaged && !_useOriginalDesign) {
+      _jumpToChapterPageAfterLayout();
     }
+  }
+
+  void _setLayoutModeFromBar(ReaderLayoutMode mode) {
+    _updateSettings(_settings.copyWith(layoutMode: mode));
   }
 
   void _openSettingsSheet() {
@@ -425,7 +668,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
           onThemeModeChanged: widget.onThemeModeChanged,
           communityStore: widget.communityStore,
           libraryStore: widget.libraryStore,
-          voiceName: widget.voiceName,
+          voiceName: widget.ttsSettingsStore?.voiceId ?? widget.voiceName,
+          ttsSettingsStore: widget.ttsSettingsStore,
+          globalAudioStore: widget.globalAudioStore,
           onQuoteSentToGroup: widget.onQuoteSentToGroup,
         ),
       ),
@@ -625,6 +870,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
               const SizedBox(height: AppSpacing.sm),
               SizedBox(
                 width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _ttsController.playBlockById(block.id);
+                  },
+                  icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
+                  label: const Text('Nghe từ đoạn này (Lazibook)'),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              SizedBox(
+                width: double.infinity,
                 child: OutlinedButton.icon(
                   onPressed: () {
                     Navigator.pop(context);
@@ -803,9 +1060,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final screenSize = MediaQuery.sizeOf(context);
+    final horizontalPad = _settings.horizontalPaddingFor(screenSize.width);
     final dimOpacity = ((1.0 - _settings.brightness) * 0.65).clamp(0.0, 0.55);
     final originalHtml = _activeOriginalHtml;
     final showOriginal = _useOriginalDesign && originalHtml != null;
+    final isPagedLayout = _settings.layoutMode == ReaderLayoutMode.paged;
+    final isPagedActive = !showOriginal && isPagedLayout;
+    final pages = isPagedActive
+        ? _ensurePages(screenSize)
+        : const <BookPageSlice>[];
+    final currentTitle = (_document != null && _document!.chapters.isNotEmpty)
+        ? _document!.chapters[_chapterIndex].title
+        : widget.book.title;
 
     return Scaffold(
       backgroundColor: palette.background,
@@ -824,8 +1091,42 @@ class _ReaderScreenState extends State<ReaderScreen> {
             OriginalDocumentView(
               html: originalHtml,
               topPadding: MediaQuery.paddingOf(context).top + 64,
-              bottomPadding: _ttsController.isVisible ? 185 : 100,
+              bottomPadding: _ttsController.isVisible ? 205 : 132,
+              horizontalPadding: horizontalPad,
               textAlignCss: _settings.textAlign.cssValue,
+              backgroundColorCss: _cssHex(palette.background),
+              textColorCss: _cssHex(palette.textPrimary),
+              accentColorCss: _cssHex(palette.accent),
+              isPaged: isPagedLayout,
+              footnotes: _document?.allFootnotes ?? const {},
+              onFootnoteTap: (marker, content) => showTransparentFootnote(
+                context,
+                content: content,
+                fontFamily: _settings.fontFamily.fontName,
+                fontSize: (_settings.fontSize - 1).clamp(13.5, 19.0),
+              ),
+              onPageChanged: (page, total) {
+                if (mounted &&
+                    (page != _webPageIndex || total != _webTotalPages)) {
+                  setState(() {
+                    _webPageIndex = page;
+                    _webTotalPages = total;
+                  });
+                }
+              },
+              onSpeakTextRequested: (text) {
+                final blocks = _document?.chapters[_chapterIndex].blocks ?? [];
+                final hit = blocks.indexWhere(
+                  (b) => b.plainText.contains(
+                    text.substring(0, text.length.clamp(0, 24)),
+                  ),
+                );
+                if (hit >= 0) {
+                  _ttsController.playBlockById(blocks[hit].id);
+                } else {
+                  _ttsController.openAndTogglePlay();
+                }
+              },
               onTapToggleChrome: () =>
                   setState(() => _showChrome = !_showChrome),
             )
@@ -833,29 +1134,33 @@ class _ReaderScreenState extends State<ReaderScreen> {
             GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => setState(() => _showChrome = !_showChrome),
-              child: _settings.layoutMode == ReaderLayoutMode.paged
+              child: isPagedActive && pages.isNotEmpty
                   ? BookPageTurnView(
                       controller: _pageController,
-                      itemCount: _document!.chapters.length,
+                      itemCount: pages.length,
                       onTapCenter: () =>
                           setState(() => _showChrome = !_showChrome),
-                      onPageChanged: (index) {
-                        setState(() => _chapterIndex = index);
-                        _syncChapterBlocks(index);
-                        _ttsController.updateMetadata(
-                          chapterTitle: _document!.chapters[index].title,
-                        );
-                        _saveCurrentPosition(index);
-                      },
+                      onPageChanged: _handlePageChanged,
                       itemBuilder: (context, index) {
+                        final bookPage = pages[index];
+                        final baseChapter =
+                            _document!.chapters[bookPage.chapterIndex];
+                        final pageChapter = EpubChapter(
+                          index: baseChapter.index,
+                          title: baseChapter.title,
+                          href: baseChapter.href,
+                          blocks: bookPage.blocks,
+                        );
                         return _ChapterContentView(
-                          chapter: _document!.chapters[index],
+                          chapter: pageChapter,
                           settings: _settings,
+                          horizontalPadding: horizontalPad,
                           highlights: _highlights,
                           activeTtsBlockId: _ttsController.activeBlockId,
                           activeWordRange: _ttsController.activeWordRange,
                           keyForBlock: _keyForBlock,
                           onBlockTap: _openHighlightSheet,
+                          onFootnoteTap: _showFootnote,
                           onPhraseHighlight: (block, text, start, end) =>
                               _openHighlightSheet(
                                 block,
@@ -865,7 +1170,22 @@ class _ReaderScreenState extends State<ReaderScreen> {
                               ),
                           onPhraseCrossRef: _openCrossLibrarySearch,
                           onCrossRefTap: _openCrossReference,
-                          bottomPadding: _ttsController.isVisible ? 185 : 115,
+                          bottomPadding: _ttsController.isVisible ? 205 : 135,
+                          footer: Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Center(
+                              child: Text(
+                                'Trang ${bookPage.pageInChapter + 1}/${bookPage.pagesInChapter} · ${baseChapter.title}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: palette.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                              ),
+                            ),
+                          ),
                         );
                       },
                     )
@@ -873,11 +1193,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
                       scrollController: _scrollController,
                       chapter: _document!.chapters[_chapterIndex],
                       settings: _settings,
+                      horizontalPadding: horizontalPad,
                       highlights: _highlights,
                       activeTtsBlockId: _ttsController.activeBlockId,
                       activeWordRange: _ttsController.activeWordRange,
                       keyForBlock: _keyForBlock,
                       onBlockTap: _openHighlightSheet,
+                      onFootnoteTap: _showFootnote,
                       onPhraseHighlight: (block, text, start, end) =>
                           _openHighlightSheet(
                             block,
@@ -887,7 +1209,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
                           ),
                       onPhraseCrossRef: _openCrossLibrarySearch,
                       onCrossRefTap: _openCrossReference,
-                      bottomPadding: _ttsController.isVisible ? 185 : 115,
+                      bottomPadding: _ttsController.isVisible ? 205 : 135,
                       footer: _ChapterFooterNav(
                         hasPrev: _chapterIndex > 0,
                         hasNext: _chapterIndex < _document!.chapters.length - 1,
@@ -906,7 +1228,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               left: 0,
               right: 0,
               child: Container(
-                color: palette.background.withValues(alpha: 0.94),
+                color: palette.background.withValues(alpha: 0.96),
                 child: SafeArea(
                   bottom: false,
                   child: Container(
@@ -927,14 +1249,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
                         ),
                         Expanded(
                           child: Text(
-                            _document!.chapters.isNotEmpty
-                                ? _document!.chapters[_chapterIndex].title
-                                : widget.book.title,
+                            currentTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.bodyMedium
-                                ?.copyWith(fontWeight: FontWeight.w600),
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: palette.textPrimary,
+                                ),
                           ),
                         ),
                         if (originalHtml != null)
@@ -1022,7 +1345,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               ),
             ),
 
-          // Thanh điều khiển nghe audio + thanh tiến độ dưới cùng
+          // Thanh điều khiển nghe audio + thanh tác vụ dưới cùng
           if (!_loading && _document != null)
             Positioned(
               left: 0,
@@ -1032,21 +1355,26 @@ class _ReaderScreenState extends State<ReaderScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (_ttsController.isVisible)
-                    TtsPlayerBar(controller: _ttsController),
+                    TtsPlayerBar(
+                      controller: _ttsController,
+                      voiceLabel: _voiceLabel,
+                      onVoiceTap: _openVoicePicker,
+                      onBookmarkTap: _saveAudioBookmark,
+                    ),
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 220),
                     height: _showChrome ? null : 0,
                     child: _showChrome
                         ? Container(
-                            color: palette.background.withValues(alpha: 0.94),
+                            color: palette.background.withValues(alpha: 0.96),
                             child: SafeArea(
                               top: false,
                               child: Container(
                                 padding: const EdgeInsets.fromLTRB(
-                                  AppSpacing.lg,
-                                  AppSpacing.xs,
-                                  AppSpacing.lg,
-                                  AppSpacing.sm,
+                                  AppSpacing.md,
+                                  8,
+                                  AppSpacing.md,
+                                  8,
                                 ),
                                 decoration: BoxDecoration(
                                   border: Border(
@@ -1056,35 +1384,158 @@ class _ReaderScreenState extends State<ReaderScreen> {
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
+                                    // Hàng 1: Tiêu đề đồng bộ 100% với thanh trên + phần trăm tiến độ
                                     Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
                                       children: [
-                                        Text(
-                                          'Chương ${_document!.chapters.isEmpty ? 0 : _chapterIndex + 1}/${_document!.chapters.length}',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
+                                        Expanded(
+                                          child: Text(
+                                            showOriginal && isPagedLayout
+                                                ? '$currentTitle · Trang ${(_webPageIndex + 1).clamp(1, _webTotalPages)}/$_webTotalPages'
+                                                : (isPagedActive &&
+                                                        pages.isNotEmpty
+                                                    ? '$currentTitle · Trang ${(_pageIndex + 1).clamp(1, pages.length)}/${pages.length}'
+                                                    : '$currentTitle · (${_document!.chapters.isEmpty ? 0 : _chapterIndex + 1}/${_document!.chapters.length})'),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall
+                                                ?.copyWith(
+                                                  color: palette.textPrimary,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
                                         ),
+                                        const SizedBox(width: 8),
                                         Text(
-                                          '${(_overallProgress * 100).round()}% · ${_settings.layoutMode.label}',
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
+                                          '${(_overallProgress * 100).round()}%',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.copyWith(
+                                                color: palette.accent,
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                         ),
                                       ],
                                     ),
                                     if (_document!.chapters.length > 1)
-                                      Slider(
-                                        value: _chapterIndex.toDouble(),
-                                        min: 0,
-                                        max: (_document!.chapters.length - 1)
-                                            .toDouble(),
-                                        divisions:
-                                            _document!.chapters.length - 1,
-                                        onChanged: (value) =>
-                                            _jumpToChapter(value.round()),
+                                      SliderTheme(
+                                        data: SliderTheme.of(context).copyWith(
+                                          trackHeight: 3,
+                                          overlayShape:
+                                              const RoundSliderOverlayShape(
+                                                overlayRadius: 12,
+                                              ),
+                                        ),
+                                        child: Slider(
+                                          value: _chapterIndex.toDouble(),
+                                          min: 0,
+                                          max: (_document!.chapters.length - 1)
+                                              .toDouble(),
+                                          divisions:
+                                              _document!.chapters.length - 1,
+                                          onChanged: (value) =>
+                                              _jumpToChapter(value.round()),
+                                        ),
                                       ),
+                                    const SizedBox(height: 4),
+                                    // Hàng 2: Tuỳ chọn Giọng đọc Miền Nam + Chuyển đổi Cuộn dọc / Lật trang rõ ràng
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: InkWell(
+                                            borderRadius: AppSpacing.pillRadius,
+                                            onTap: _openVoicePicker,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 6,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: palette.surface,
+                                                borderRadius:
+                                                    AppSpacing.pillRadius,
+                                                border: Border.all(
+                                                  color: palette.border,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .record_voice_over_rounded,
+                                                    size: 15,
+                                                    color: palette.accent,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Flexible(
+                                                    child: Text(
+                                                      _voiceLabel,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color:
+                                                            palette.textPrimary,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Icon(
+                                                    Icons
+                                                        .arrow_drop_down_rounded,
+                                                    size: 18,
+                                                    color: palette.accent,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.all(2),
+                                          decoration: BoxDecoration(
+                                            color: palette.surface,
+                                            borderRadius: AppSpacing.pillRadius,
+                                            border: Border.all(
+                                              color: palette.border,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              _BottomLayoutModeChip(
+                                                icon: Icons.swap_vert_rounded,
+                                                label: 'Cuộn',
+                                                selected: !isPagedActive,
+                                                palette: palette,
+                                                onTap: () =>
+                                                    _setLayoutModeFromBar(
+                                                      ReaderLayoutMode.scroll,
+                                                    ),
+                                              ),
+                                              _BottomLayoutModeChip(
+                                                icon:
+                                                    Icons.auto_stories_rounded,
+                                                label: 'Lật trang',
+                                                selected: isPagedActive,
+                                                palette: palette,
+                                                onTap: () =>
+                                                    _setLayoutModeFromBar(
+                                                      ReaderLayoutMode.paged,
+                                                    ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ],
                                 ),
                               ),
@@ -1110,6 +1561,57 @@ class _ReaderScreenState extends State<ReaderScreen> {
   }
 }
 
+class _BottomLayoutModeChip extends StatelessWidget {
+  const _BottomLayoutModeChip({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final AppPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: AppSpacing.pillRadius,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? palette.accent : Colors.transparent,
+          borderRadius: AppSpacing.pillRadius,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? palette.accentOnColor : palette.textPrimary,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: selected ? palette.accentOnColor : palette.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ChapterContentView extends StatelessWidget {
   const _ChapterContentView({
     required this.chapter,
@@ -1119,7 +1621,9 @@ class _ChapterContentView extends StatelessWidget {
     required this.keyForBlock,
     required this.onBlockTap,
     required this.onCrossRefTap,
+    this.horizontalPadding = 24,
     this.activeWordRange,
+    this.onFootnoteTap,
     this.onPhraseHighlight,
     this.onPhraseCrossRef,
     this.scrollController,
@@ -1129,11 +1633,13 @@ class _ChapterContentView extends StatelessWidget {
 
   final EpubChapter chapter;
   final ReaderSettings settings;
+  final double horizontalPadding;
   final Map<String, ReaderHighlight> highlights;
   final String? activeTtsBlockId;
   final (int start, int end)? activeWordRange;
   final GlobalKey Function(String blockId) keyForBlock;
   final ValueChanged<EpubBlock> onBlockTap;
+  final void Function(EpubBlock block, String footnoteId)? onFootnoteTap;
   final void Function(EpubBlock block, String text, int start, int end)?
   onPhraseHighlight;
   final ValueChanged<String>? onPhraseCrossRef;
@@ -1148,7 +1654,12 @@ class _ChapterContentView extends StatelessWidget {
 
     return ListView(
       controller: scrollController,
-      padding: EdgeInsets.fromLTRB(24, 86, 24, bottomPadding),
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        86,
+        horizontalPadding,
+        bottomPadding,
+      ),
       children: [
         if (chapter.blocks.isEmpty)
           Padding(
@@ -1189,6 +1700,7 @@ class _ChapterContentView extends StatelessWidget {
   /// Tách các `InlineSpanRun` theo biên ký tự để tô sáng chính xác:
   /// 1) Cụm từ đã được người dùng bôi đen highlight
   /// 2) Từ đang được giọng đọc TTS đọc tới (karaoke word highlight)
+  /// 3) Số chú thích bấm trực tiếp để mở pop-up kính mờ ngay tại chỗ
   List<TextSpan> _buildLayeredSpans({
     required EpubBlock block,
     required AppPalette palette,
@@ -1200,11 +1712,13 @@ class _ChapterContentView extends StatelessWidget {
 
     final boldFlags = List<bool>.filled(fullText.length, false);
     final italicFlags = List<bool>.filled(fullText.length, false);
+    final footnoteIds = List<String?>.filled(fullText.length, null);
     var cursor = 0;
     for (final run in block.runs) {
       for (var i = 0; i < run.text.length && cursor < fullText.length; i++) {
         boldFlags[cursor] = run.isBold;
         italicFlags[cursor] = run.isItalic;
+        footnoteIds[cursor] = run.footnoteId;
         cursor++;
       }
     }
@@ -1242,7 +1756,8 @@ class _ChapterContentView extends StatelessWidget {
     final boundaries = <int>{0, fullText.length};
     for (var i = 1; i < fullText.length; i++) {
       if (boldFlags[i] != boldFlags[i - 1] ||
-          italicFlags[i] != italicFlags[i - 1]) {
+          italicFlags[i] != italicFlags[i - 1] ||
+          footnoteIds[i] != footnoteIds[i - 1]) {
         boundaries.add(i);
       }
     }
@@ -1261,20 +1776,33 @@ class _ChapterContentView extends StatelessWidget {
       final a = sorted[i];
       final b = sorted[i + 1];
       if (b <= a) continue;
-      final inPhraseHl = hlStart != null && hlEnd != null && a >= hlStart && b <= hlEnd;
-      final inSpokenWord = wStart >= 0 && wEnd > wStart && a >= wStart && b <= wEnd;
+      final inPhraseHl =
+          hlStart != null && hlEnd != null && a >= hlStart && b <= hlEnd;
+      final inSpokenWord =
+          wStart >= 0 && wEnd > wStart && a >= wStart && b <= wEnd;
+      final fnId = footnoteIds[a];
 
       spans.add(
         TextSpan(
           text: fullText.substring(a, b),
+          recognizer: (fnId != null && onFootnoteTap != null)
+              ? (TapGestureRecognizer()
+                  ..onTap = () => onFootnoteTap!(block, fnId))
+              : null,
           style: TextStyle(
-            fontWeight: (boldFlags[a] || inSpokenWord)
+            color: fnId != null ? palette.accent : null,
+            fontSize: fnId != null
+                ? (settings.fontSize - 2.5).clamp(11.5, 16.0)
+                : null,
+            fontWeight: (boldFlags[a] || inSpokenWord || fnId != null)
                 ? FontWeight.w700
                 : FontWeight.w400,
             fontStyle: italicFlags[a] ? FontStyle.italic : FontStyle.normal,
             backgroundColor: inSpokenWord
                 ? palette.accent.withValues(alpha: 0.30)
-                : (inPhraseHl ? highlight!.color.background : null),
+                : (fnId != null
+                      ? palette.accentSoft
+                      : (inPhraseHl ? highlight!.color.background : null)),
             decoration: inSpokenWord ? TextDecoration.underline : null,
             decorationColor: inSpokenWord ? palette.accent : null,
           ),

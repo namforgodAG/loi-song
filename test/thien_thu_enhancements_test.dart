@@ -66,7 +66,7 @@ void main() {
     );
     expect(
       BibleReferenceTtsNormalizer.normalize('1 Cô-rinh-tô 13:4-8'),
-      'một Cô rinh tô đoạn mười ba câu bốn đến tám',
+      'Cô rinh tô nhất đoạn mười ba câu bốn đến tám',
     );
     expect(
       BibleReferenceTtsNormalizer.normalize('Thi Thiên 119:105'),
@@ -234,5 +234,80 @@ void main() {
     expect(lastPage, 0);
     expect(find.text('Trang 1'), findsOneWidget);
     controller.dispose();
+  });
+
+  test('Chữ Christ đọc âm i (Crít), không đọc ai, và vẫn tô sáng đúng chữ gốc', () {
+    final res = BibleReferenceTtsNormalizer.normalizeWithSpans(
+      'Bình an của Đấng Christ và Chúa Jêsus-Christ trong Ma-thi-ơ 5:16-18.',
+    );
+    expect(
+      res.spokenText,
+      'Bình an của Đấng Crít và Chúa Giê-xu Crít trong Ma thi ơ đoạn năm câu mười sáu đến mười tám.',
+    );
+
+    final critIdx = res.spokenText.indexOf('Crít');
+    final mapped = res.mapToDisplayRange(critIdx, critIdx + 4);
+    expect(res.originalText.substring(mapped.$1, mapped.$2), 'Christ');
+  });
+
+  test('Số La Mã đọc như số tự nhiên tiếng Việt và không nhầm từ viết tắt', () {
+    expect(BibleReferenceTtsNormalizer.romanToInt('I'), 1);
+    expect(BibleReferenceTtsNormalizer.romanToInt('IV'), 4);
+    expect(BibleReferenceTtsNormalizer.romanToInt('IX'), 9);
+    expect(BibleReferenceTtsNormalizer.romanToInt('XIV'), 14);
+    expect(BibleReferenceTtsNormalizer.romanToInt('XXI'), 21);
+    expect(BibleReferenceTtsNormalizer.romanToInt('MMXXVI'), 2026);
+    expect(BibleReferenceTtsNormalizer.romanToInt('IIII'), isNull);
+    expect(BibleReferenceTtsNormalizer.romanToInt('VV'), isNull);
+
+    expect(
+      BibleReferenceTtsNormalizer.normalize('Phần I. Giới thiệu Chương IV và Mục IX'),
+      'Phần một. Giới thiệu Chương bốn và Mục chín',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('Thế kỷ XXI — từ II-IV đến V - VII'),
+      'Thế kỷ hai mươi mốt — từ hai đến bốn đến năm đến bảy',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('Sách I Cô-rinh-tô và II Ti-mô-thê'),
+      'Sách Cô rinh tô nhất và Ti mô thê nhì',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('I Các Vua'),
+      'Các Vua nhất',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('II Các Vua 6:16 và 1 Sa-mu-ên, 2 Sử-ký'),
+      'Các Vua nhì đoạn sáu câu mười sáu và Sa mu ên nhất, Sử ký nhì',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('1 Giăng, II Giăng, III Giăng'),
+      'Giăng nhất, Giăng nhì, Giăng ba',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('Phụ lục L và Chương C, trang XL'),
+      'Phụ lục năm mươi và Chương một trăm, trang bốn mươi',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('C. S. Lewis nộp CV tại Washington DC qua đĩa CD và tia X'),
+      'C. S. Lewis nộp CV tại Washington DC qua đĩa CD và tia X',
+    );
+    expect(
+      BibleReferenceTtsNormalizer.normalize('Lời cảm tạ (XII) của Vua Đa-vít II.'),
+      'Lời cảm tạ (mười hai) của Vua Đa-vít hai.',
+    );
+
+    // Kiểm tra ánh xạ tô sáng karaoke về đúng số La Mã gốc và sách I Các Vua
+    final res = BibleReferenceTtsNormalizer.normalizeWithSpans('Chương XXI rất ý nghĩa.');
+    expect(res.spokenText, 'Chương hai mươi mốt rất ý nghĩa.');
+    final idx = res.spokenText.indexOf('mươi');
+    final mapped = res.mapToDisplayRange(idx, idx + 4);
+    expect(res.originalText.substring(mapped.$1, mapped.$2), 'XXI');
+
+    final bookRes = BibleReferenceTtsNormalizer.normalizeWithSpans('Đọc I Các Vua hôm nay.');
+    expect(bookRes.spokenText, 'Đọc Các Vua nhất hôm nay.');
+    final nhatIdx = bookRes.spokenText.indexOf('nhất');
+    final bookMapped = bookRes.mapToDisplayRange(nhatIdx, nhatIdx + 4);
+    expect(bookRes.originalText.substring(bookMapped.$1, bookMapped.$2), 'I Các Vua');
   });
 }

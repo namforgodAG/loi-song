@@ -51,26 +51,57 @@ class NowPlayingSnapshot {
   };
 }
 
-/// Cầu nối đẩy trạng thái đọc sách ra hệ điều hành (Lock Screen & Dynamic Island)
-/// qua `MethodChannel('vn.hoithanh.loi_song/live_activity')`.
+/// Cầu nối 2 chiều với hệ điều hành qua `MethodChannel('vn.hoithanh.loi_song/live_activity')`:
+/// - Flutter → Native: `updateNowPlaying` / `stopNowPlaying` (Android MediaSession + thông báo
+///   media trên màn hình khoá; iOS MPNowPlayingInfoCenter + Dynamic Island).
+/// - Native → Flutter: `onMediaAction` (`play`, `pause`, `toggle`, `next`, `prev`, `stop`) khi người dùng
+///   bấm nút ở màn hình khoá, Dynamic Island hoặc tai nghe Bluetooth.
 /// An toàn trên môi trường không có plugin native (không gây văng app hay lỗi test).
 class BackgroundAudioBridge {
+  BackgroundAudioBridge() {
+    _activeBridge = this;
+    _ensureHandler();
+  }
+
   static const MethodChannel _channel = MethodChannel(
     'vn.hoithanh.loi_song/live_activity',
   );
 
+  static BackgroundAudioBridge? _activeBridge;
+  static bool _handlerInstalled = false;
+
+  /// Callback nhận lệnh điều khiển từ màn hình khoá / Dynamic Island.
+  ValueChanged<String>? onMediaAction;
+
   NowPlayingSnapshot? _lastSnapshot;
   NowPlayingSnapshot? get lastSnapshot => _lastSnapshot;
 
+  static void _ensureHandler() {
+    if (_handlerInstalled) return;
+    try {
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onMediaAction') {
+          final action = call.arguments?.toString() ?? '';
+          _activeBridge?.onMediaAction?.call(action);
+        }
+        return null;
+      });
+      _handlerInstalled = true;
+    } catch (_) {
+      // Chưa có binding (ví dụ unit test thuần Dart) — bỏ qua an toàn.
+    }
+  }
+
   Future<void> sync(NowPlayingSnapshot snapshot) async {
     _lastSnapshot = snapshot;
+    _activeBridge = this;
     try {
       await _channel.invokeMethod<void>(
         snapshot.isVisible ? 'updateNowPlaying' : 'stopNowPlaying',
         snapshot.toMap(),
       );
     } on MissingPluginException {
-      // Kênh native iOS WidgetKit / Android MediaSession chưa được gắn trong bản test.
+      // Kênh native chưa được gắn trong bản test.
     } catch (_) {}
   }
 

@@ -1,17 +1,21 @@
 import 'package:flutter/foundation.dart';
 
-/// Một đoạn văn bản nhỏ có kèm định dạng in đậm / in nghiêng.
+/// Một đoạn văn bản nhỏ có kèm định dạng in đậm / in nghiêng / chú thích bấm trực tiếp.
 @immutable
 class InlineSpanRun {
   const InlineSpanRun({
     required this.text,
     this.isBold = false,
     this.isItalic = false,
+    this.footnoteId,
   });
 
   final String text;
   final bool isBold;
   final bool isItalic;
+
+  /// Nếu khác null, đoạn chữ này là số/ký hiệu chú thích — chạm vào mở popup liền.
+  final String? footnoteId;
 }
 
 enum EpubBlockType {
@@ -111,6 +115,7 @@ class EpubDocument {
     required this.chapters,
     this.coverImageBytes,
     this.tocEntries = const [],
+    this.allFootnotes = const {},
   });
 
   final String title;
@@ -120,4 +125,7 @@ class EpubDocument {
 
   /// Mục lục nhiều cấp (nếu rỗng sẽ fallback về danh sách `chapters`).
   final List<EpubTocEntry> tocEntries;
+
+  /// Toàn bộ chú thích trích xuất từ các tệp XHTML trong EPUB (`id` hoặc `path#id` -> nội dung).
+  final Map<String, String> allFootnotes;
 }

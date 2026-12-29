@@ -97,7 +97,18 @@ void main() {
 
     expect(find.text('Sách Nhập Có Bìa'), findsWidgets);
     // Xuất hiện ở cả thẻ Đang đọc tiếp (_MiniCover) và lưới sách (_BookGridItem)
-    expect(find.byType(Image), findsNWidgets(2));
+    final memoryCovers = find.byWidgetPredicate(
+      (w) => w is Image && w.image is MemoryImage,
+    );
+    expect(memoryCovers, findsNWidgets(2));
+    // Logo Thiên Thư ở đầu trang Thư viện
+    final logoImage = find.byWidgetPredicate(
+      (w) =>
+          w is Image &&
+          w.image is AssetImage &&
+          (w.image as AssetImage).assetName == 'assets/images/thien_thu_logo.png',
+    );
+    expect(logoImage, findsOneWidget);
   });
 
   testWidgets('ReaderScreen hiển thị nội dung sách EPUB bọc trong div/section', (tester) async {

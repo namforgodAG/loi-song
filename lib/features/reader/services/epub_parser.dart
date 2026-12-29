@@ -188,6 +188,11 @@ class EpubParser {
       lookupFile: lookupFile,
     );
 
+    // 3b. Quét trước toàn bộ chú thích (footnotes / endnotes) trên khắp các tệp XHTML
+    // để dù chú thích nằm cuối chương hay nằm ở tệp riêng (notes.xhtml), bấm vào số chú thích
+    // vẫn pop-up tức thì mà không bị nhảy trang.
+    final allFootnotes = _extractArchiveFootnotes(fileMap);
+
     // 4. Đọc chương theo thứ tự spine
     final chapters = <EpubChapter>[];
     final itemRefs = _elementsByLocalName(opfXml, 'itemref').toList();
@@ -206,6 +211,7 @@ class EpubParser {
         rawXml: rawHtml,
         chapterDir: chapterDir,
         lookupFile: lookupFile,
+        allFootnotes: allFootnotes,
       );
       if (parsed.blocks.isNotEmpty) {
         chapters.add(parsed);
@@ -236,6 +242,7 @@ class EpubParser {
           rawXml: _decodeBytes(f.content),
           chapterDir: _dirname(path),
           lookupFile: lookupFile,
+          allFootnotes: allFootnotes,
         );
         if (parsed.blocks.isNotEmpty) {
           chapters.add(parsed);
@@ -248,6 +255,7 @@ class EpubParser {
       author: author,
       chapters: chapters,
       coverImageBytes: coverBytes,
+      allFootnotes: allFootnotes,
     );
   }
 
@@ -370,12 +378,130 @@ class EpubParser {
     return null;
   }
 
+  static Map<String, String> _extractArchiveFootnotes(
+    Map<String, ArchiveFile> fileMap,
+  ) {
+    final result = <String, String>{};
+    final noteIdPattern = RegExp(
+      r'^(fn|ftn|footnote|endnote|rearnote|note|en|ref|nt|n)[-_:\d]',
+      caseSensitive: false,
+    );
+
+    String cleanFootnoteText(XmlElement el) {
+      final buf = StringBuffer();
+      void walk(XmlNode n) {
+        if (n is XmlText) {
+          buf.write(n.value);
+        } else if (n is XmlElement) {
+          final role = (n.getAttribute('role') ?? '').toLowerCase();
+          final cls = (n.getAttribute('class') ?? '').toLowerCase();
+          final epubType = _epubTypeOf(n);
+          if (role.contains('backlink') ||
+              epubType.contains('backlink') ||
+              cls.contains('backlink')) {
+            return;
+          }
+          final t = n.innerText.trim();
+          if (n.name.local.toLowerCase() == 'a' &&
+              (t == '↩' || t == '↑' || t == '↵' || t == '[↩]')) {
+            return;
+          }
+          for (final c in n.children) {
+            walk(c);
+          }
+        }
+      }
+
+      walk(el);
+      return buf
+          .toString()
+          .replaceAll(RegExp(r'[↩↑↵]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
+
+    for (final entry in fileMap.entries) {
+      final lower = entry.key.toLowerCase();
+      if (!(lower.endsWith('.xhtml') ||
+          lower.endsWith('.html') ||
+          lower.endsWith('.htm'))) {
+        continue;
+      }
+      try {
+        final raw = _decodeBytes(entry.value.content);
+        final doc = _parseXmlSafe(raw);
+        for (final el in doc.descendants.whereType<XmlElement>()) {
+          final id = el.getAttribute('id')?.trim();
+          if (id == null || id.isEmpty) continue;
+          final tag = el.name.local.toLowerCase();
+          if (tag == 'a' || tag == 'sup' || tag == 'span') continue;
+
+          final epubType = _epubTypeOf(el);
+          final role = (el.getAttribute('role') ?? '').toLowerCase();
+          final cls = (el.getAttribute('class') ?? '').toLowerCase();
+          final parentCls = el.parentElement != null
+              ? (el.parentElement!.getAttribute('class') ?? '').toLowerCase()
+              : '';
+
+          final isExplicitNote =
+              (epubType.contains('footnote') ||
+                  epubType.contains('endnote') ||
+                  epubType.contains('rearnote')) &&
+              !epubType.contains('noteref');
+          final isAriaNote =
+              role.contains('doc-footnote') || role.contains('doc-endnote');
+          final isClassNote =
+              cls.contains('footnote') ||
+              cls.contains('endnote') ||
+              parentCls.contains('footnote') ||
+              parentCls.contains('endnote');
+          final isIdNote = noteIdPattern.hasMatch(id);
+
+          if (isExplicitNote || isAriaNote || isClassNote || isIdNote) {
+            final text = cleanFootnoteText(el);
+            if (text.isNotEmpty) {
+              result['${entry.key}#$id'] = text;
+              result.putIfAbsent(id, () => text);
+            }
+          }
+        }
+      } catch (_) {
+        // Bỏ qua file lỗi XML lẻ tẻ, không ảnh hưởng việc đọc sách.
+      }
+    }
+    return result;
+  }
+
+  static String _epubTypeOf(XmlElement el) {
+    for (final attr in el.attributes) {
+      if (attr.name.local.toLowerCase() == 'type') {
+        final prefix = (attr.name.prefix ?? '').toLowerCase();
+        if (prefix == 'epub' || prefix.isEmpty) {
+          return attr.value.toLowerCase();
+        }
+      }
+    }
+    return '';
+  }
+
+  static bool _isStandaloneFootnoteAside(XmlElement el) {
+    final tag = el.name.local.toLowerCase();
+    if (tag != 'aside') return false;
+    final epubType = _epubTypeOf(el);
+    final role = (el.getAttribute('role') ?? '').toLowerCase();
+    return epubType.contains('footnote') ||
+        epubType.contains('endnote') ||
+        role.contains('doc-footnote') ||
+        role.contains('doc-endnote');
+  }
+
   static EpubChapter _parseChapter({
     required int index,
     required String href,
     required String rawXml,
     required String chapterDir,
     required ArchiveFile? Function(String path) lookupFile,
+    Map<String, String> allFootnotes = const {},
   }) {
     final blocks = <EpubBlock>[];
     String? headingTitle;
@@ -390,8 +516,10 @@ class EpubParser {
       _collectBlocks(
         node: rootNode,
         chapterIndex: index,
+        chapterPath: href,
         chapterDir: chapterDir,
         lookupFile: lookupFile,
+        allFootnotes: allFootnotes,
         outBlocks: blocks,
         onHeadingFound: (text) => headingTitle ??= text,
       );
@@ -582,12 +710,15 @@ class EpubParser {
   static void _collectBlocks({
     required XmlNode node,
     required int chapterIndex,
+    required String chapterPath,
     required String chapterDir,
     required ArchiveFile? Function(String path) lookupFile,
+    required Map<String, String> allFootnotes,
     required List<EpubBlock> outBlocks,
     required ValueChanged<String> onHeadingFound,
   }) {
     final looseInlineBuffer = <InlineSpanRun>[];
+    final looseFootnotes = <InlineFootnote>[];
 
     void flushLooseInline() {
       final text = looseInlineBuffer.map((r) => r.text).join().trim();
@@ -597,10 +728,12 @@ class EpubParser {
             id: 'ch${chapterIndex}_b${outBlocks.length}',
             type: EpubBlockType.paragraph,
             runs: List<InlineSpanRun>.of(looseInlineBuffer),
+            footnotes: List<InlineFootnote>.of(looseFootnotes),
           ),
         );
       }
       looseInlineBuffer.clear();
+      looseFootnotes.clear();
     }
 
     void addImageFromElement(XmlElement el) {
@@ -636,6 +769,11 @@ class EpubParser {
         continue;
       }
 
+      // Ẩn khối <aside epub:type="footnote"> đã được đưa vào pop-up chú thích.
+      if (_isStandaloneFootnoteAside(child) && allFootnotes.isNotEmpty) {
+        continue;
+      }
+
       // Thẻ ảnh độc lập hoặc SVG <image>
       if (tag == 'img' || tag == 'image') {
         flushLooseInline();
@@ -646,7 +784,14 @@ class EpubParser {
       // Tiêu đề h1..h6
       if (_headingTags.contains(tag)) {
         flushLooseInline();
-        final runs = _extractInlineRuns(child);
+        final blockFootnotes = <InlineFootnote>[];
+        final runs = _extractInlineRuns(
+          child,
+          chapterPath: chapterPath,
+          chapterDir: chapterDir,
+          allFootnotes: allFootnotes,
+          outFootnotes: blockFootnotes,
+        );
         final text = runs.map((r) => r.text).join().trim();
         if (text.isNotEmpty) {
           onHeadingFound(text);
@@ -655,6 +800,7 @@ class EpubParser {
               id: 'ch${chapterIndex}_b${outBlocks.length}',
               type: EpubBlockType.heading,
               runs: runs,
+              footnotes: blockFootnotes,
             ),
           );
         }
@@ -702,13 +848,21 @@ class EpubParser {
       // Trích dẫn blockquote
       if (tag == 'blockquote') {
         flushLooseInline();
-        final runs = _extractInlineRuns(child);
+        final blockFootnotes = <InlineFootnote>[];
+        final runs = _extractInlineRuns(
+          child,
+          chapterPath: chapterPath,
+          chapterDir: chapterDir,
+          allFootnotes: allFootnotes,
+          outFootnotes: blockFootnotes,
+        );
         if (runs.any((r) => r.text.trim().isNotEmpty)) {
           outBlocks.add(
             EpubBlock(
               id: 'ch${chapterIndex}_b${outBlocks.length}',
               type: EpubBlockType.blockquote,
               runs: runs,
+              footnotes: blockFootnotes,
             ),
           );
         }
@@ -741,7 +895,14 @@ class EpubParser {
           return t == 'img' || t == 'image';
         }).toList();
 
-        final runs = _extractInlineRuns(child);
+        final blockFootnotes = <InlineFootnote>[];
+        final runs = _extractInlineRuns(
+          child,
+          chapterPath: chapterPath,
+          chapterDir: chapterDir,
+          allFootnotes: allFootnotes,
+          outFootnotes: blockFootnotes,
+        );
         if (runs.any((r) => r.text.trim().isNotEmpty)) {
           outBlocks.add(
             EpubBlock(
@@ -750,6 +911,7 @@ class EpubParser {
                   ? EpubBlockType.bibliography
                   : (isPoetry ? EpubBlockType.poetry : EpubBlockType.paragraph),
               runs: runs,
+              footnotes: blockFootnotes,
             ),
           );
         }
@@ -765,8 +927,10 @@ class EpubParser {
         _collectBlocks(
           node: child,
           chapterIndex: chapterIndex,
+          chapterPath: chapterPath,
           chapterDir: chapterDir,
           lookupFile: lookupFile,
+          allFootnotes: allFootnotes,
           outBlocks: outBlocks,
           onHeadingFound: onHeadingFound,
         );
@@ -779,7 +943,15 @@ class EpubParser {
           looseInlineBuffer.add(const InlineSpanRun(text: '\n'));
         }
       } else {
-        looseInlineBuffer.addAll(_extractInlineRunsFromElement(child));
+        looseInlineBuffer.addAll(
+          _extractInlineRunsFromElement(
+            child,
+            chapterPath: chapterPath,
+            chapterDir: chapterDir,
+            allFootnotes: allFootnotes,
+            outFootnotes: looseFootnotes,
+          ),
+        );
       }
     }
 
@@ -819,18 +991,105 @@ class EpubParser {
     return null;
   }
 
+  static (String id, String content)? _resolveFootnoteLink({
+    required XmlElement anchor,
+    required String chapterPath,
+    required String chapterDir,
+    required Map<String, String> allFootnotes,
+  }) {
+    final rawHref = anchor.getAttribute('href')?.trim() ?? '';
+    final titleAttr =
+        (anchor.getAttribute('data-footnote') ??
+                anchor.getAttribute('title') ??
+                '')
+            .trim();
+    final epubType = _epubTypeOf(anchor);
+    final role = (anchor.getAttribute('role') ?? '').toLowerCase();
+    final cls = (anchor.getAttribute('class') ?? '').toLowerCase();
+    final parentTag = anchor.parentElement?.name.local.toLowerCase() ?? '';
+    final label = anchor.innerText.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    if (rawHref.contains('#')) {
+      final parts = rawHref.split('#');
+      final filePart = parts.first.trim();
+      final frag = Uri.decodeFull(parts.sublist(1).join('#')).trim();
+      if (frag.isNotEmpty) {
+        final targetPath = filePart.isEmpty
+            ? chapterPath
+            : _resolvePath(chapterDir, filePart);
+        final scopedKey = '$targetPath#$frag';
+        final hit = allFootnotes[scopedKey] ?? allFootnotes[frag];
+        if (hit != null && hit.isNotEmpty) {
+          return (scopedKey, hit);
+        }
+      }
+    }
+
+    final looksLikeNoteRef =
+        epubType.contains('noteref') ||
+        role.contains('doc-noteref') ||
+        cls.contains('noteref') ||
+        cls.contains('footnote') ||
+        parentTag == 'sup';
+    if (looksLikeNoteRef && titleAttr.isNotEmpty) {
+      final syntheticId = '$chapterPath#inline_${label.hashCode}';
+      return (syntheticId, titleAttr);
+    }
+    return null;
+  }
+
   static List<InlineSpanRun> _extractInlineRunsFromElement(
     XmlElement element, {
     bool isBold = false,
     bool isItalic = false,
+    String chapterPath = '',
+    String chapterDir = '',
+    Map<String, String> allFootnotes = const {},
+    List<InlineFootnote>? outFootnotes,
   }) {
     final tag = element.name.local.toLowerCase();
+    if (tag == 'a') {
+      final resolved = _resolveFootnoteLink(
+        anchor: element,
+        chapterPath: chapterPath,
+        chapterDir: chapterDir,
+        allFootnotes: allFootnotes,
+      );
+      if (resolved != null) {
+        final rawMarker = element.innerText.replaceAll(RegExp(r'\s+'), '').trim();
+        final marker = rawMarker.isEmpty
+            ? '[*]'
+            : (rawMarker.startsWith('[') ? rawMarker : '[$rawMarker]');
+        if (outFootnotes != null &&
+            !outFootnotes.any((f) => f.id == resolved.$1)) {
+          outFootnotes.add(
+            InlineFootnote(
+              id: resolved.$1,
+              marker: marker,
+              content: resolved.$2,
+            ),
+          );
+        }
+        return [
+          InlineSpanRun(
+            text: ' $marker',
+            isBold: true,
+            isItalic: isItalic,
+            footnoteId: resolved.$1,
+          ),
+        ];
+      }
+    }
     final nextBold = isBold || tag == 'strong' || tag == 'b';
     final nextItalic = isItalic || tag == 'em' || tag == 'i';
     return _extractInlineRuns(
       element,
       isBold: nextBold,
       isItalic: nextItalic,
+      chapterPath: chapterPath,
+      chapterDir: chapterDir,
+      allFootnotes: allFootnotes,
+      outFootnotes: outFootnotes,
     );
   }
 
@@ -838,6 +1097,10 @@ class EpubParser {
     XmlNode node, {
     bool isBold = false,
     bool isItalic = false,
+    String chapterPath = '',
+    String chapterDir = '',
+    Map<String, String> allFootnotes = const {},
+    List<InlineFootnote>? outFootnotes,
   }) {
     final runs = <InlineSpanRun>[];
     for (final child in node.children) {
@@ -862,10 +1125,16 @@ class EpubParser {
           continue;
         }
         if (tag == 'img' || tag == 'image') continue;
-        final nextBold = isBold || tag == 'strong' || tag == 'b';
-        final nextItalic = isItalic || tag == 'em' || tag == 'i';
         runs.addAll(
-          _extractInlineRuns(child, isBold: nextBold, isItalic: nextItalic),
+          _extractInlineRunsFromElement(
+            child,
+            isBold: isBold,
+            isItalic: isItalic,
+            chapterPath: chapterPath,
+            chapterDir: chapterDir,
+            allFootnotes: allFootnotes,
+            outFootnotes: outFootnotes,
+          ),
         );
       }
     }

@@ -49,6 +49,7 @@ class ReaderSettings {
     this.layoutMode = ReaderLayoutMode.scroll,
     this.textAlign = ReaderTextAlign.justify,
     this.brightness = 1.0,
+    this.pageMargin = 0.5,
   });
 
   final double fontSize;
@@ -58,6 +59,17 @@ class ReaderSettings {
   final ReaderTextAlign textAlign;
   final double brightness; // 0.35 -> 1.0
 
+  /// Hệ số căn lề ngang (margin/padding) so với màn hình thiết bị:
+  /// `0.1` (sát lề) -> **`0.5` (mặc định cân đối chuẩn sách)** -> `1.0` (rộng học thuật).
+  final double pageMargin;
+
+  /// Tính khoảng đệm ngang (px/dp mỗi bên) theo chiều rộng màn hình thiết bị.
+  double horizontalPaddingFor(double screenWidth) {
+    final safeW = screenWidth <= 0 ? 390.0 : screenWidth;
+    final m = pageMargin.clamp(0.1, 1.0);
+    return (safeW * 0.12 * m).clamp(8.0, safeW * 0.24);
+  }
+
   ReaderSettings copyWith({
     double? fontSize,
     double? lineHeight,
@@ -65,6 +77,7 @@ class ReaderSettings {
     ReaderLayoutMode? layoutMode,
     ReaderTextAlign? textAlign,
     double? brightness,
+    double? pageMargin,
   }) {
     return ReaderSettings(
       fontSize: fontSize ?? this.fontSize,
@@ -73,6 +86,7 @@ class ReaderSettings {
       layoutMode: layoutMode ?? this.layoutMode,
       textAlign: textAlign ?? this.textAlign,
       brightness: brightness ?? this.brightness,
+      pageMargin: pageMargin ?? this.pageMargin,
     );
   }
 
@@ -83,6 +97,7 @@ class ReaderSettings {
     'layoutMode': layoutMode.name,
     'textAlign': textAlign.name,
     'brightness': brightness,
+    'pageMargin': pageMargin,
   };
 
   factory ReaderSettings.fromJson(Map<String, dynamic> json) {
@@ -102,6 +117,10 @@ class ReaderSettings {
         orElse: () => ReaderTextAlign.justify,
       ),
       brightness: (json['brightness'] as num?)?.toDouble() ?? 1.0,
+      pageMargin: ((json['pageMargin'] as num?)?.toDouble() ?? 0.5).clamp(
+        0.1,
+        1.0,
+      ),
     );
   }
 }

@@ -7,9 +7,24 @@ import '../services/tts/tts_engine.dart';
 
 /// Thanh điều khiển nghe sách tiếng Việt nổi gọn gàng phía trên thanh tiến độ.
 class TtsPlayerBar extends StatelessWidget {
-  const TtsPlayerBar({super.key, required this.controller});
+  const TtsPlayerBar({
+    super.key,
+    required this.controller,
+    this.voiceLabel,
+    this.onVoiceTap,
+    this.onBookmarkTap,
+  });
 
   final TtsController controller;
+
+  /// Nhãn giọng đang dùng (vd: "Thục Đoan · Miền Nam").
+  final String? voiceLabel;
+
+  /// Bấm để mở bảng chọn giọng đọc ngay trên thanh nghe.
+  final VoidCallback? onVoiceTap;
+
+  /// Bấm để lưu khoảnh khắc đang nghe (Audio Bookmark kiểu Lazibook).
+  final VoidCallback? onBookmarkTap;
 
   void _showSleepTimerSheet(BuildContext context) {
     final palette = context.palette;
@@ -119,23 +134,42 @@ class TtsPlayerBar extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Đoạn $currentNum/${controller.totalBlocks}',
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: palette.textPrimary,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: onVoiceTap,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Đoạn $currentNum/${controller.totalBlocks}',
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
                           ),
-                        ),
-                        Text(
-                          controller.providerType.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
+                          Row(
+                            children: [
+                              Icon(Icons.record_voice_over_rounded,
+                                  size: 13, color: palette.accent),
+                              const SizedBox(width: 3),
+                              Flexible(
+                                child: Text(
+                                  voiceLabel ?? '${controller.voiceName} · Miền Nam',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: palette.accent,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (onVoiceTap != null)
+                                Icon(Icons.arrow_drop_down_rounded,
+                                    size: 18, color: palette.accent),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   TextButton(
@@ -153,6 +187,17 @@ class TtsPlayerBar extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (onBookmarkTap != null)
+                    IconButton(
+                      tooltip: 'Lưu khoảnh khắc nghe',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.bookmark_add_outlined,
+                        size: 19,
+                        color: palette.gold,
+                      ),
+                      onPressed: onBookmarkTap,
+                    ),
                   IconButton(
                     tooltip: 'Hẹn giờ tắt',
                     visualDensity: VisualDensity.compact,

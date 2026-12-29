@@ -17,7 +17,7 @@ import 'tts_engine.dart';
 /// - 100% offline, không cần server, không cần Internet.
 /// - Mọi điện thoại Android & iOS nghe đúng một giọng Miền Nam tự nhiên.
 /// - Nhẹ pin, phát tức thì.
-class BundledAudioTtsEngine implements TtsEngine {
+class BundledAudioTtsEngine implements PrefetchTtsEngine, VolumeTtsEngine {
   BundledAudioTtsEngine({
     required this.bookId,
     this.voiceId = VieNeuSouthernVoices.defaultVoiceId,
@@ -167,6 +167,24 @@ class BundledAudioTtsEngine implements TtsEngine {
   Future<void> stop() async {
     await _player?.stop();
     await fallbackEngine?.stop();
+  }
+
+  @override
+  Future<void> prefetch(String text, {required double speed}) async {
+    if (assetPathForText(text) != null) return;
+    final fb = fallbackEngine;
+    if (fb is PrefetchTtsEngine) {
+      await fb.prefetch(text, speed: speed);
+    }
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    await _player?.setVolume(volume.clamp(0.0, 1.0));
+    final fb = fallbackEngine;
+    if (fb is VolumeTtsEngine) {
+      await fb.setVolume(volume);
+    }
   }
 
   @override

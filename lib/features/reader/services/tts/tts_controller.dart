@@ -23,23 +23,75 @@ class TtsController extends ChangeNotifier {
     this.voiceName = 'Thục Đoan',
   }) : _engine = engine,
        _backgroundBridge = backgroundBridge ?? BackgroundAudioBridge() {
-    _engine.onParagraphComplete = _handleParagraphComplete;
-    _engine.onError = (message) {
+    _wireEngine(_engine);
+    _backgroundBridge.onMediaAction = _handleMediaAction;
+  }
+
+  static const List<double> speedOptions = [
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+    2.5,
+  ];
+
+  TtsEngine _engine;
+  final BackgroundAudioBridge _backgroundBridge;
+
+  void _wireEngine(TtsEngine engine) {
+    engine.onParagraphComplete = _handleParagraphComplete;
+    engine.onError = (message) {
       _lastError = message;
       _isPlaying = false;
       _stopWordTimer();
       _syncBackground();
       notifyListeners();
     };
-    if (_engine is WordProgressTtsEngine) {
-      _engine.onWordProgress = _handleNativeWordProgress;
+    if (engine is WordProgressTtsEngine) {
+      engine.onWordProgress = _handleNativeWordProgress;
     }
   }
 
-  static const List<double> speedOptions = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+  /// Đổi giọng đọc ngay khi đang nghe (từ nút "Giọng đọc" trên thanh dưới cùng).
+  Future<void> swapEngine(TtsEngine engine, {String? voiceName}) async {
+    final wasPlaying = _isPlaying;
+    final old = _engine;
+    await old.stop();
+    old.onParagraphComplete = null;
+    old.onError = null;
+    _engine = engine;
+    _wireEngine(engine);
+    if (voiceName != null) this.voiceName = voiceName;
+    notifyListeners();
+    unawaited(old.dispose());
+    if (wasPlaying && _currentIndex >= 0) {
+      await playAt(_currentIndex);
+    } else {
+      _syncBackground();
+    }
+  }
 
-  final TtsEngine _engine;
-  final BackgroundAudioBridge _backgroundBridge;
+  /// Nhận lệnh từ Màn hình khoá / Dynamic Island / tai nghe Bluetooth.
+  void _handleMediaAction(String action) {
+    switch (action) {
+      case 'play':
+        if (!_isPlaying) openAndTogglePlay();
+      case 'pause':
+        if (_isPlaying) pause();
+      case 'toggle':
+        _isPlaying ? pause() : openAndTogglePlay();
+      case 'next':
+        nextParagraph();
+      case 'prev':
+      case 'previous':
+        previousParagraph();
+      case 'stop':
+        stopAndHide();
+    }
+  }
 
   String bookTitle;
   String author;
@@ -53,6 +105,7 @@ class TtsController extends ChangeNotifier {
   double _speed = 1.0;
   SleepTimerMode _sleepTimerMode = SleepTimerMode.off;
   Timer? _sleepTimer;
+  Timer? _fadeTimer;
   DateTime? _sleepDeadline;
   String? _lastError;
 
@@ -69,6 +122,12 @@ class TtsController extends ChangeNotifier {
   String get activeSpokenText => _normalized?.spokenText ?? activeBlockText;
 
   ValueChanged<String>? onActiveBlockChanged;
+
+  /// Gọi khi đọc xong câu cuối của chương hiện tại để tự động chuyển sang chương tiếp theo (kiểu Lazibook).
+  Future<bool> Function()? onChapterComplete;
+
+  /// Cho phép bật/tắt tự chuyển chương liên tục.
+  bool autoAdvanceChapter = true;
 
   bool get isPlaying => _isPlaying;
   bool get isVisible => _isVisible;
@@ -163,6 +222,16 @@ class TtsController extends ChangeNotifier {
     }
   }
 
+  /// Bắt đầu nghe ngay từ một đoạn văn cụ thể ("Nghe từ đây" kiểu Lazibook).
+  Future<void> playBlockById(String blockId) async {
+    final idx = _readableBlocks.indexWhere((b) => b.id == blockId);
+    if (idx >= 0) {
+      await playAt(idx);
+    } else if (_readableBlocks.isNotEmpty) {
+      await playAt(0);
+    }
+  }
+
   Future<void> playAt(int index) async {
     if (_readableBlocks.isEmpty) return;
     final safeIndex = index.clamp(0, _readableBlocks.length - 1);
@@ -182,7 +251,24 @@ class TtsController extends ChangeNotifier {
     notifyListeners();
 
     await _engine.stop();
+    if (_engine is VolumeTtsEngine) {
+      unawaited((_engine as VolumeTtsEngine).setVolume(1.0));
+    }
     await _engine.speak(normalized.spokenText, speed: _speed);
+    _prefetchNext(safeIndex + 1);
+  }
+
+  /// Tải trước ngầm câu/đoạn kế tiếp trong lúc câu hiện tại đang đọc để chuyển đoạn không có khoảng lặng.
+  void _prefetchNext(int nextIdx) {
+    final eng = _engine;
+    if (eng is! PrefetchTtsEngine) return;
+    if (nextIdx < 0 || nextIdx >= _readableBlocks.length) return;
+    final nextText = BibleReferenceTtsNormalizer.normalize(
+      _readableBlocks[nextIdx].plainText,
+    );
+    if (nextText.isNotEmpty) {
+      unawaited(eng.prefetch(nextText, speed: _speed));
+    }
   }
 
   Future<void> pause() async {
@@ -208,6 +294,15 @@ class TtsController extends ChangeNotifier {
     if (_readableBlocks.isEmpty) return;
     if (_currentIndex + 1 < _readableBlocks.length) {
       await playAt(_currentIndex + 1);
+    } else if (autoAdvanceChapter && onChapterComplete != null) {
+      final advanced = await onChapterComplete!();
+      if (!advanced) {
+        _isPlaying = false;
+        _clearWordHighlight();
+        _syncBackground();
+        notifyListeners();
+        await _engine.stop();
+      }
     } else {
       _isPlaying = false;
       _clearWordHighlight();
@@ -245,10 +340,30 @@ class TtsController extends ChangeNotifier {
     final duration = mode.duration;
     if (duration != null) {
       _sleepDeadline = DateTime.now().add(duration);
-      _sleepTimer = Timer(duration, () {
+      // Bắt đầu giảm âm lượng mượt trong 10 giây cuối trước khi tạm dừng (kiểu Lazibook)
+      final fadeDelay = duration > const Duration(seconds: 12)
+          ? duration - const Duration(seconds: 10)
+          : Duration.zero;
+      if (_engine is VolumeTtsEngine && duration > const Duration(seconds: 12)) {
+        _fadeTimer = Timer(fadeDelay, () {
+          var step = 0;
+          _fadeTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+            step++;
+            final vol = (1.0 - step * 0.09).clamp(0.1, 1.0);
+            if (_engine is VolumeTtsEngine) {
+              unawaited((_engine as VolumeTtsEngine).setVolume(vol));
+            }
+            if (step >= 10 || !_isPlaying) t.cancel();
+          });
+        });
+      }
+      _sleepTimer = Timer(duration, () async {
         _sleepTimerMode = SleepTimerMode.off;
         _sleepDeadline = null;
-        pause();
+        await pause();
+        if (_engine is VolumeTtsEngine) {
+          unawaited((_engine as VolumeTtsEngine).setVolume(1.0));
+        }
       });
     }
     notifyListeners();
@@ -335,29 +450,41 @@ class TtsController extends ChangeNotifier {
   void _cancelSleepTimer() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
+    _fadeTimer?.cancel();
+    _fadeTimer = null;
     _sleepDeadline = null;
   }
 
-  void _handleParagraphComplete() {
+  Future<void> _handleParagraphComplete() async {
     if (!_isPlaying) return;
     if (_currentIndex + 1 < _readableBlocks.length) {
-      playAt(_currentIndex + 1);
-    } else {
-      // Đã đọc hết chương
+      await playAt(_currentIndex + 1);
+      return;
+    }
+    if (_sleepTimerMode == SleepTimerMode.endOfChapter) {
+      _sleepTimerMode = SleepTimerMode.off;
       _isPlaying = false;
       _clearWordHighlight();
-      if (_sleepTimerMode == SleepTimerMode.endOfChapter) {
-        _sleepTimerMode = SleepTimerMode.off;
-      }
       _syncBackground();
       notifyListeners();
+      return;
     }
+    if (autoAdvanceChapter && onChapterComplete != null) {
+      final advanced = await onChapterComplete!();
+      if (advanced) return;
+    }
+    // Đã đọc hết toàn bộ sách
+    _isPlaying = false;
+    _clearWordHighlight();
+    _syncBackground();
+    notifyListeners();
   }
 
   @override
   void dispose() {
     _cancelSleepTimer();
     _stopWordTimer();
+    _backgroundBridge.onMediaAction = null;
     _backgroundBridge.stop();
     _engine.dispose();
     super.dispose();

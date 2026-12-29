@@ -41,49 +41,49 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color gold;
   final Color navBackground;
 
-  /// Chủ đề Sáng: Trắng ngà ấm, giảm chói gắt.
+  /// Chủ đề Sáng: Trắng ngà dịu mắt, chữ mực đen sâu sắc nét (tương phản cao).
   static const AppPalette light = AppPalette(
-    background: Color(0xFFFAF9F6),
+    background: Color(0xFFFAF9F5),
     surface: Color(0xFFFFFFFF),
-    surfaceElevated: Color(0xFFF3F1EC),
-    textPrimary: Color(0xFF1C1B18),
-    textSecondary: Color(0xFF6E6A61),
-    border: Color(0xFFE8E4DC),
-    accent: Color(0xFF2D4A5E),
-    accentSoft: Color(0xFFE9F0F4),
+    surfaceElevated: Color(0xFFF0EDE5),
+    textPrimary: Color(0xFF111110),
+    textSecondary: Color(0xFF3E3B34),
+    border: Color(0xFFD6D0C4),
+    accent: Color(0xFF1D3B4F),
+    accentSoft: Color(0xFFE3EEF5),
     accentOnColor: Color(0xFFFFFFFF),
-    gold: Color(0xFFB48A4A),
+    gold: Color(0xFF9E7127),
     navBackground: Color(0xFFFFFFFF),
   );
 
-  /// Chủ đề Sepia: Vàng kem cổ điển, lý tưởng để đọc dài.
+  /// Chủ đề Sepia: Vàng kem ấm áp, chữ nâu đen đậm rõ nét không bị nhạt nhoà.
   static const AppPalette sepia = AppPalette(
-    background: Color(0xFFF4ECD8),
-    surface: Color(0xFFFBF6E9),
-    surfaceElevated: Color(0xFFEFE4CC),
-    textPrimary: Color(0xFF3B3124),
-    textSecondary: Color(0xFF786952),
-    border: Color(0xFFDFD3B8),
-    accent: Color(0xFF7D4E24),
-    accentSoft: Color(0xFFEDE0C7),
+    background: Color(0xFFF5EDD8),
+    surface: Color(0xFFFCF7EA),
+    surfaceElevated: Color(0xFFEBE0C5),
+    textPrimary: Color(0xFF1C130A),
+    textSecondary: Color(0xFF4A3825),
+    border: Color(0xFFCBBBA0),
+    accent: Color(0xFF633912),
+    accentSoft: Color(0xFFE7D7B9),
     accentOnColor: Color(0xFFFFFFFF),
-    gold: Color(0xFFA87638),
-    navBackground: Color(0xFFFBF6E9),
+    gold: Color(0xFF8F5E1E),
+    navBackground: Color(0xFFFCF7EA),
   );
 
-  /// Chủ đề Tối: Xám than mềm mại, bảo vệ mắt ban đêm.
+  /// Chủ đề Tối: Nền than sâu, chữ trắng kem sáng rõ và nhãn phụ tương phản cao.
   static const AppPalette dark = AppPalette(
-    background: Color(0xFF141413),
-    surface: Color(0xFF1E1D1B),
+    background: Color(0xFF121211),
+    surface: Color(0xFF1C1B19),
     surfaceElevated: Color(0xFF262522),
-    textPrimary: Color(0xFFEAE6DF),
-    textSecondary: Color(0xFF9A948A),
-    border: Color(0xFF2E2C28),
-    accent: Color(0xFF7FA6BF),
-    accentSoft: Color(0xFF222D35),
-    accentOnColor: Color(0xFF141413),
-    gold: Color(0xFFD4AA68),
-    navBackground: Color(0xFF191816),
+    textPrimary: Color(0xFFF7F4EE),
+    textSecondary: Color(0xFFC9C3B8),
+    border: Color(0xFF3D3A34),
+    accent: Color(0xFF93BDDD),
+    accentSoft: Color(0xFF21303B),
+    accentOnColor: Color(0xFF0E1317),
+    gold: Color(0xFFE2B872),
+    navBackground: Color(0xFF181715),
   );
 
   static AppPalette fromMode(ReadingThemeMode mode) => switch (mode) {
